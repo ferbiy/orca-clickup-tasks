@@ -88,6 +88,8 @@ export function createRateGate(options: {
 const DEFAULT_BASE_URL = 'https://api.clickup.com/api/v2'
 const DEFAULT_TIMEOUT_MS = 20_000
 const MIN_RETRY_MS = 1000
+/** ClickUp's "Team not authorized" codes: OAUTH_023, 026, 027 and 029 to 045. */
+const TEAM_NOT_AUTHORIZED = /^OAUTH_0(?:2[3679]|3\d|4[0-5])$/
 
 function buildQuery(query: NonNullable<Parameters<ClickUpHttp['request']>[2]>['query']): string {
   if (!query) return ''
@@ -162,6 +164,8 @@ export function createClickUpHttp(options: ClickUpHttpOptions): ClickUpHttp {
     const body = parseErrorBody(text)
     const ecode = body.ecode ?? ''
     const detail = body.err ?? `HTTP ${status}`
+    // The token is fine but was not granted this task's Workspace: must not sign the person out.
+    if (TEAM_NOT_AUTHORIZED.test(ecode)) throw new PluginError(method === 'GET' ? 'not_found' : 'forbidden', detail)
     if (ecode.startsWith('OAUTH_') || (status === 401 && method === 'GET')) {
       throw new PluginError('auth_invalid', detail)
     }

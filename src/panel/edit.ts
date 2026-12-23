@@ -263,7 +263,7 @@ export function saveParent(): void {
   if (!e || e.field !== 'parent') return
   const id = parseTaskRef(e.draft)
   if (!id) {
-    update(s.editing, (x) => (x ? { ...x, error: 'Paste a ClickUp task id or task URL.' } : x))
+    update(s.editing, (x) => (x ? { ...x, error: 'Paste a ClickUp task id or task URL (not a Custom Task ID).' } : x))
     return
   }
   saveTask({ parentId: id }, 'parent')

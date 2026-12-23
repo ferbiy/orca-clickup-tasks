@@ -6,6 +6,7 @@ import type { Result } from '../shared/errors'
 import { doneCommentTemplate } from '../shared/display'
 import type { TaskLink, TaskSummary } from '../shared/model'
 import { EMPTY_FILTER, normalizeFilter, normalizePresets, type TaskFilter, type TaskPreset } from '../shared/task-filter'
+import { isCustomTaskId, type TaskUrlRef } from '../shared/task-url'
 import * as s from './state'
 import { loadSettings, settingsSaving, settingsState } from './settings'
 import { loadSendState } from './send'
@@ -83,9 +84,11 @@ export async function connect(): Promise<void> {
   if (state.teamId) await afterSignIn()
 }
 
-/** What a fresh sign-in loads: the chosen Lists, then the tasks. */
+/** What a fresh sign-in loads: the chosen Lists, the task a link asked for meanwhile, then the tasks. */
 export async function afterSignIn(): Promise<void> {
   await loadScope()
+  const screen = read(s.screen)
+  if (screen.name === 'detail') void openTask(screen.taskId, screen.backTo, screen.teamId)
   await loadTasks(false)
 }
 
@@ -259,8 +262,24 @@ export function toggleFiltersOpen(which: 'tasks' | 'browse'): void {
 
 // ── Detail, start, update ────────────────────────────────────────────────
 
-export async function openTask(taskId: string, backTo: string | null = null): Promise<void> {
-  set(s.screen, { name: 'detail', taskId, backTo })
+/** The task of a link clicked before this panel was open, put on screen for boot to load. */
+export async function takePendingTask(): Promise<void> {
+  // A failure leaves the panel on its last screen; auth.state reports an unreachable worker.
+  const ref = await call('task.takePending').catch(() => null)
+  if (ref) set(s.screen, { name: 'detail', ...ref, backTo: null })
+}
+
+/** A link was clicked while this panel is open. Signed out, the task waits for `afterSignIn`. */
+export async function openLinkedTask(ref: TaskUrlRef): Promise<void> {
+  // This panel shows it now, so a later mount must not.
+  void call('task.takePending').catch(() => null)
+  const auth = read(s.auth)
+  if (auth?.connected && auth.teamId) await openTask(ref.taskId, null, ref.teamId)
+  else set(s.screen, { name: 'detail', ...ref, backTo: null })
+}
+
+export async function openTask(taskId: string, backTo: string | null = null, teamId: string | null = null): Promise<void> {
+  set(s.screen, { name: 'detail', taskId, backTo, teamId })
   set(s.notice, null)
   set(s.detail, { taskId, task: null, options: null, statuses: null, error: null })
   set(s.replies, {})
@@ -268,6 +287,16 @@ export async function openTask(taskId: string, backTo: string | null = null): Pr
   if (read(s.editing)?.taskId !== taskId) set(s.editing, null)
   if (read(s.picker)?.taskId !== taskId) set(s.picker, null)
   set(s.spaceTags, null)
+  if (isCustomTaskId(taskId)) {
+    // Every other request needs ClickUp's own id.
+    try {
+      const { id } = await call('tasks.get', { taskId, ...(teamId ? { teamId } : {}) })
+      if (isOpen(taskId)) await openTask(id, backTo)
+    } catch (error) {
+      failDetail(taskId, error)
+    }
+    return
+  }
   void loadComments(taskId, false)
   try {
     const [task, options] = await Promise.all([call('tasks.get', { taskId }), call('start.options', { taskId })])
@@ -292,8 +321,12 @@ export async function openTask(taskId: string, backTo: string | null = null): Pr
       comment: link ? doneCommentTemplate(agentLabelOf(link, options.agents), link.branch) : ''
     })
   } catch (error) {
-    update(s.detail, (d) => (d && d.taskId === taskId ? { ...d, error: toErrorShape(error) } : d))
+    failDetail(taskId, error)
   }
+}
+
+function failDetail(taskId: string, error: unknown): void {
+  update(s.detail, (d) => (d && d.taskId === taskId ? { ...d, error: toErrorShape(error) } : d))
 }
 
 export function isOpen(taskId: string): boolean {
@@ -367,7 +400,7 @@ export async function reloadTask(): Promise<void> {
   const screen = read(s.screen)
   if (!d || screen.name !== 'detail' || read(s.detailRefreshing)) return
   if (!d.task) {
-    await openTask(d.taskId, screen.backTo)
+    await openTask(d.taskId, screen.backTo, screen.teamId)
     return
   }
   const taskId = d.taskId

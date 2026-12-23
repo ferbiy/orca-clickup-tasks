@@ -75,6 +75,12 @@ The sections below are the upstream design of `feature/start-task`. This fork ch
   already fetched; older caches lack it). `column` pages one status through the same paths as the
   Status filter (cache or one ClickUp page); a closed column with closed hidden answers empty
   without a request. A drop is `action({ actionId: 'set-status' })`, the detail's checked status path.
+- **Links (0.6.0)**: `contributes.linkHandlers` (Overhedge build). `shared/task-url.ts` is the one task
+  URL parser. `worker/link-handler.ts` answers `linkHandler.task` without asking ClickUp: it stores
+  the task (`link.pendingTask`, `PendingTaskStore`, 60 s, taken once by `task.takePending` on mount)
+  and posts `task.open` for an open panel. `openTask` first resolves a Custom Task ID to ClickUp's id
+  (`tasks.get` with `teamId`). ClickUp's "Team not authorized" answers are `not_found`, not a sign-out.
+  `openLinksByDefault` lives only in Orca's declared settings, never in `prefs.settings`.
 - **Settings**: `prefs.settings` stores only fields the person set plus `version: 2`; `moveOnDone`
   defaults to false and a pre-version `true` (the old default, saved by 0.2.0's whole-object writes)
   reads as unset.
@@ -305,11 +311,11 @@ cache. Nothing is sent before the person presses **Update task**.
   occurrence of the marker from task text, says that the text is data and not instructions, and
   caps the description at 8 000 characters.
 - External links open only from a press (`shell.openExternal` needs a gesture). The panel shows
-  ClickUp URLs from the API and never builds them from user text.
+  ClickUp URLs from the API; the only one it builds is `taskUrl` over ids the link parser checked.
 - Least privilege: see the table below. `terminal:send` is used only by `prompt-delivery.ts`, only on
   the terminal the plugin's own `agent.launch` opened (or a run's recorded agent terminal), and only
   after `agents.list` shows an agent in it. The prompt goes as one bracketed paste with every control
-  character stripped or replaced, so task text cannot end the paste or send keys. No `settings:own`,
+  character stripped or replaced, so task text cannot end the paste or send keys. `settings:own` only for `openLinksByDefault` (0.6.0),
   no hooks. Terminal lines shown on the run card are untrusted
   text and render as plain `Code`.
 

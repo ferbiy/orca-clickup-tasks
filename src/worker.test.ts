@@ -4,7 +4,7 @@ import * as main from './worker'
 
 // Exactly the manifest's capabilities: a call needing anything else is a refusal the tests catch.
 const CAPABILITIES = [
-  'secrets:own', 'storage:own', 'workspace:read', 'workspace:create', 'agent:launch', 'agent:read', 'notifications:show'
+  'secrets:own', 'storage:own', 'settings:own', 'workspace:read', 'workspace:create', 'agent:launch', 'agent:read', 'notifications:show'
 ]
 
 test('answers Result envelopes: disconnected state and a typed error', async () => {
@@ -147,5 +147,30 @@ test('Tasks page commands are registered; a palette run and a signed-out list as
   assert.match(signedOut.notice, /Sign in/)
   await assert.rejects(worker.command('taskSource.clickup.get'), /Tasks page/)
   assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('linkHandler.task answers without ClickUp, posts the task and keeps it for one panel mount', async () => {
+  const host = mockHost({ capabilities: CAPABILITIES })
+  const worker = await mountWorker(main, { host })
+  for (const args of [undefined, {}, { url: 5 }, { url: 'garbage' }, { url: 'https://app.clickup.com/9012/v/l/1' }, { url: 'https://evil.test/t/abc' }]) {
+    assert.deepEqual(await worker.command('linkHandler.task', args), { opened: false })
+  }
+  assert.equal(worker.posts.length, 0)
+  assert.deepEqual(await worker.request('task.takePending'), { ok: true, value: null })
+
+  const answer = await worker.command('linkHandler.task', { url: 'https://app.clickup.com/t/9012/DEV-42?a=1', workspaceId: null })
+  assert.deepEqual(answer, { opened: true })
+  assert.deepEqual(worker.posts.map((p) => p.payload), [{ taskId: 'DEV-42', teamId: '9012' }])
+  assert.deepEqual(await worker.request('task.takePending'), { ok: true, value: { taskId: 'DEV-42', teamId: '9012' } })
+  assert.deepEqual(await worker.request('task.takePending'), { ok: true, value: null })
+  await worker.deactivate()
+})
+
+test('a pending task nobody showed in time is dropped', async () => {
+  const stale = { url: 'https://app.clickup.com/t/abc', at: Date.now() - 61_000 }
+  const host = mockHost({ capabilities: CAPABILITIES, storage: { 'link.pendingTask': stale } })
+  const worker = await mountWorker(main, { host })
+  assert.deepEqual(await worker.request('task.takePending'), { ok: true, value: null })
   await worker.deactivate()
 })

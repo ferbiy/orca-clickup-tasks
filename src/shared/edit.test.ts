@@ -91,6 +91,7 @@ describe('parseTaskRef', () => {
     assert.equal(parseTaskRef('a task'), null)
     assert.equal(parseTaskRef('https://app.clickup.com/t/a https://app.clickup.com/t/b'), null)
     assert.equal(parseTaskRef('https://app.clickup.com/'), null)
+    assert.equal(parseTaskRef('https://app.clickup.com/t/1100/DEV-42'), null)
   })
 })
 

@@ -50,6 +50,14 @@ async function openSettings(host: ReturnType<typeof mockHost>) {
 }
 
 describe('settings tab', () => {
+  test("Cmd/Ctrl+click is Orca's own setting, not one of the plugin's stored ones", async () => {
+    const host = mockHost({ requests: requests(), settings: { openLinksByDefault: true } })
+    const view = await openSettings(host)
+    await view.toggle({ label: 'Open ClickUp links here on Cmd/Ctrl+click' } as never)
+    assert.equal(host.data().settings.openLinksByDefault, false)
+    assert.equal(callsOf(host, 'settings.update').length, 0)
+  })
+
   test('loads and renders the sections', async () => {
     const host = mockHost({ requests: requests() })
     const view = await openSettings(host)

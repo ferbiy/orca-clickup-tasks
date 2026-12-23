@@ -40,8 +40,11 @@ export interface TaskTracker {
     teamId: string,
     options: { listIds: readonly string[]; assigneeId?: string; includeClosed: boolean; statuses?: readonly string[]; page: number }
   ): Promise<{ tasks: TaskSummary[]; lastPage: boolean }>
-  /** One task with its markdown description, checklists, subtasks, assignees and attachments. */
-  getTask(taskId: string): Promise<TaskDetail>
+  /**
+   * One task with its markdown description, checklists, subtasks, assignees and attachments.
+   * With `customIdTeamId`, `taskId` is a Custom Task ID of that Workspace.
+   */
+  getTask(taskId: string, customIdTeamId?: string): Promise<TaskDetail>
   /** Spaces of a Workspace the token can see (archived ones excluded). */
   listSpaces(teamId: string): Promise<SpaceRef[]>
   /** A Space's Folders (each with its Lists) and folderless Lists. Hidden/archived ones excluded. */

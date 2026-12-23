@@ -458,6 +458,15 @@ describe('detail and comments', () => {
     assert.equal(w.tracker.count('getTask'), 2)
   })
 
+  test("a Custom Task ID is looked up in the link's Workspace, else in the selected one", async () => {
+    const w = world()
+    await connected(w)
+    await w.tasks.get('DEV-42', { teamId: '9012' })
+    await w.tasks.get('DEV-42')
+    await w.tasks.get('86c1x2a', { teamId: '9012' })
+    assert.deepEqual(w.tracker.calls.filter((c) => c.method === 'getTask').map((c) => c.args), [['DEV-42', '9012'], ['DEV-42', 't1'], ['86c1x2a']])
+  })
+
   test('tasks.get itself always re-fetches, and update drops the memo', async () => {
     const w = world()
     await connected(w)

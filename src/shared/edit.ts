@@ -1,6 +1,7 @@
 // Pure helpers for the detail editor (T29): date/duration/parent inputs and comment rich parts.
 // No Orca, no Node. Local time everywhere: ClickUp stores a date-only value at 04:00 local.
 import type { DateValue, Person } from './model'
+import { findTaskUrls, isCustomTaskId } from './task-url'
 
 function pad(n: number): string {
   return n < 10 ? `0${n}` : String(n)
@@ -85,13 +86,11 @@ export function parseDuration(text: string): number | null | 'invalid' {
   return Math.round(total)
 }
 
-const TASK_URL_RE = /app\.clickup\.com\/t\/(?:[^/?#\s]+\/)*([A-Za-z0-9]+)/
-
-/** A task id: a raw id, or the id inside the one ClickUp task URL in the text. */
+/** A task id: a raw id, or the id inside the one ClickUp task URL in the text. Null for a Custom Task ID, which ClickUp takes no writes by. */
 export function parseTaskRef(text: string): string | null {
   const v = text.trim()
-  const url = TASK_URL_RE.exec(v)
-  if (url) return TASK_URL_RE.test(v.slice(url.index + url[0].length)) ? null : url[1]!
+  const urls = findTaskUrls(v)
+  if (urls.length > 0) return urls.length > 1 || isCustomTaskId(urls[0]!.taskId) ? null : urls[0]!.taskId
   return /^[A-Za-z0-9]+$/.test(v) ? v : null
 }
 

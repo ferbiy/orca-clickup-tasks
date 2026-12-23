@@ -111,6 +111,13 @@ describe('createClickUpHttp', () => {
     assert.equal((await codeOf(createClickUpHttp({ token: 't', fetch: c.fetch }).request('GET', '/task/1'))).code, 'not_found')
   })
 
+  test("another Workspace's task (401 + OAUTH_027) is not_found, not a logout; a revoked token still is one", async () => {
+    const a = fakeFetch({ status: 401, body: { err: 'Team not authorized', ECODE: 'OAUTH_027' } })
+    assert.equal((await codeOf(createClickUpHttp({ token: 't', fetch: a.fetch }).request('GET', '/task/1'))).code, 'not_found')
+    const b = fakeFetch({ status: 401, body: { err: 'Token invalid', ECODE: 'OAUTH_025' } })
+    assert.equal((await codeOf(createClickUpHttp({ token: 't', fetch: b.fetch }).request('GET', '/task/1'))).code, 'auth_invalid')
+  })
+
   test('non-GET 401, 403 and ACCESS_* are forbidden, not a logout', async () => {
     const a = fakeFetch({ status: 401, body: { err: 'Unauthorized' } })
     assert.equal((await codeOf(createClickUpHttp({ token: 't', fetch: a.fetch }).request('PUT', '/task/1'))).code, 'forbidden')

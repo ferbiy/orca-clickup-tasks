@@ -11,6 +11,7 @@ const tasksJson = json(checkTasks)
 const now = Date.now()
 // Everything the worker would fetch is seeded (scope, hierarchy, statuses), so no scenario calls ClickUp.
 const connected = {
+  settings: { openLinksByDefault: true },
   results: { 'secrets.protection': { status: 'os-keyring' } },
   secrets: { 'clickup.token': 'oauth_check' },
   storage: {
@@ -319,6 +320,14 @@ export default defineCheck({
       'tasks.statuses': { ok: true, value: json(checkStatuses) },
       'start.options': { ok: true, value: json(checkOptions) },
       'tasks.comments': { ok: true, value: { comments: json(checkComments), next: null } }
+    } as never
+  },
+  // A clicked link's task that ClickUp does not show this account.
+  linkedTaskNotFound: {
+    ...connected,
+    requests: {
+      'task.takePending': { ok: true, value: { taskId: 'DEV-42', teamId: '9012' } },
+      'tasks.get': { ok: false, error: { code: 'not_found', message: 'Task not found' } }
     } as never
   },
   richDetail: {

@@ -5,6 +5,7 @@ import { clickUpTrackerFactory } from './clickup/clickup-tracker'
 import { createRateGate } from './clickup/http'
 import { systemClipboard } from './worker/clipboard'
 import { registerHandlers } from './worker/handlers'
+import { registerLinkHandler } from './worker/link-handler'
 import { listenLoopback } from './worker/loopback'
 import { chatGateway, keyValueStore, orcaGateway, panelPoster, secretStore } from './worker/orca-adapters'
 import { AuthService } from './worker/services/auth-service'
@@ -22,6 +23,7 @@ import { registerTaskSource } from './worker/task-source/register'
 import { TaskSourceService } from './worker/task-source/task-source-service'
 import { CacheStore } from './worker/stores/cache-store'
 import { LinkStore } from './worker/stores/link-store'
+import { PendingTaskStore } from './worker/stores/pending-task-store'
 import { PrefsStore } from './worker/stores/prefs-store'
 import './protocol'
 
@@ -101,6 +103,8 @@ export default function activate(orca: OrcaWorkerApi): void {
   registerSendHandlers(orca, { send, log, onAuthInvalid: () => auth.invalidate() })
 
   registerHandlers(orca, { auth, oauth, scope, transitions, tasks, edit, clipboard: systemClipboard(), start, watcher, links, prefs, clock, post, log })
+
+  registerLinkHandler(orca, { pending: new PendingTaskStore(kv, clock), post, log })
 
   // Orca's Tasks page (Overhedge build): same services, caches and request budget as the panel.
   const source = new TaskSourceService({ auth, tasks, scope, start, send, prefs, links, clock, agentLabel })

@@ -50,6 +50,9 @@ version is in [Install](#install-orca-desktop-app) below.
 - **Send to chat** (Overhedge Orca build with chat send): instead of a new worktree, send a short
   prepared message with the task link into an Orca chat that is already open (on this computer or
   the paired server) and let that chat take it from there. See [Send to chat](#send-to-chat-overhedge-build).
+- **ClickUp links open here** (0.6.0, Overhedge Orca build with plugin link handlers): Cmd+click
+  (Ctrl+click on Windows and Linux) on a ClickUp task link in a chat, a terminal or the dashboard
+  preview opens the task in this panel instead of the browser. See [ClickUp links](#clickup-links-overhedge-build).
 - **Tasks page tab** (Overhedge Orca build only): the same tasks, search, filters, status menu and
   Start, on Orca's own Tasks page, as a list or (0.5.0+) a Kanban board by status. See [Orca's Tasks page](#orcas-tasks-page-overhedge-build).
 - **Status colours** (0.4.1): every status shows its ClickUp colour: group titles, the status badge,
@@ -91,7 +94,12 @@ loopback listener are all on your computer, and a project on the server is start
 A headless `orca serve` has no plugin service, so this plugin cannot run there, and Orca's web
 client in a browser cannot use it.
 
-Requires Orca `>=1.4.273` (0.4.0 asks for `chat:send`, which only the Overhedge build knows: stock
+Requires (0.6.0) an Overhedge Orca build **with plugin link handlers** (fork branch
+`overhedge/link-handlers`). Every other Orca refuses the 0.6.0 manifest and does not load the plugin:
+stock Orca, and older Overhedge builds, even ones numbered 1.4.319. Update Orca first, then the plugin;
+until then stay on 0.5.1. Updating from 0.5.1 asks for approval again (`settings:own` and the links).
+
+0.5.1 and older require Orca `>=1.4.273` (0.4.0 asks for `chat:send`, which only the Overhedge build knows: stock
 Orca refuses to install it; stay on 0.3.0 there) and an OS keychain (macOS Keychain; on Linux GNOME Keyring or KWallet).
 
 ## Connect: create your ClickUp OAuth app (once)
@@ -132,6 +140,7 @@ you in every Workspace and never expires; use it for development only.
 |---|---|
 | `secrets:own` | Keep the ClickUp token and the OAuth app's client secret in the OS keychain. |
 | `storage:own` | Cache tasks, statuses and the Workspace hierarchy; remember the chosen Lists, status choices, settings and task ↔ worktree links. |
+| `settings:own` | Read and change the plugin's one setting in Orca's Settings: whether Cmd/Ctrl+click opens ClickUp links here. |
 | `workspace:read` | List your projects (all hosts) for the Start form, read back the branch Orca created, and drop a link when its worktree is removed. |
 | `workspace:create` | Create one worktree per task you start, on the project's host. |
 | `agent:launch` | Start your agent in that worktree with the task prompt (part of `workspace.create`). |
@@ -141,7 +150,7 @@ you in every Workspace and never expires; use it for development only.
 
 Not requested (the upstream branch asked for them): `terminal:read`, `terminal:send`,
 `workspace:write`. The plugin never reads or types into a terminal and never switches your focus.
-It has no hooks and no settings capability. Only its worker talks to the network: to
+It has no hooks. It opens only links to `app.clickup.com` tasks. Only its worker talks to the network: to
 `api.clickup.com`, plus a listener on `127.0.0.1:47386` while a sign-in waits.
 
 ## Privacy and safety
@@ -164,6 +173,21 @@ It has no hooks and no settings capability. Only its worker talks to the network
   keeps itself under 80 a minute for the panel and the Tasks page together, caches lists, statuses
   and the hierarchy, and stops after a 429 until ClickUp's reset time. The plugin itself polls
   nothing; the Tasks page asks for its list every two minutes while it is open (see below).
+
+## ClickUp links (Overhedge build)
+
+Needs plugin 0.6.0+ and an Overhedge Orca build with plugin link handlers. A task link clicked in
+Orca gets a **ClickUp Tasks** row in its menu, and Cmd/Ctrl+click opens the task in the panel.
+
+- **Links**: `https://app.clickup.com/t/<id>`, `/<team>/t/<id>` and `/t/<team>/<CUSTOM-ID>` (such as
+  `DEV-42`), with or without a query or fragment. A Custom Task ID is looked up in the Workspace the
+  link names, else in the one selected in the plugin. Other ClickUp links open in the browser.
+- **Setting**: "Open ClickUp links here on Cmd/Ctrl+click", on by default, in Orca's Settings under the
+  plugin and in the panel's Settings › **Links** (the same setting). Off: Cmd/Ctrl+click opens the
+  browser and the menu row stays.
+- **When the task cannot be shown** (deleted, no access, or in a List not chosen in Settings › Lists)
+  the panel says so and offers **Open in ClickUp**. Signed out, the panel asks you to sign in and then
+  opens the task.
 
 ## Send to chat (Overhedge build)
 

@@ -25,7 +25,8 @@ import type {
   TaskSummary
 } from '../shared/model'
 
-export type Screen = { name: 'list' } | { name: 'detail'; taskId: string; backTo: string | null }
+/** `taskId` is a Custom Task ID (of `teamId`, else the selected Workspace) only until the task has loaded. */
+export type Screen = { name: 'list' } | { name: 'detail'; taskId: string; backTo: string | null; teamId?: string | null }
 
 /** A short message shown at the top of the current screen. */
 export interface Notice {

@@ -135,6 +135,23 @@ function Notifications(props: { state: SettingsState }) {
   )
 }
 
+function Links() {
+  const on = read(st.openLinksByDefault)
+  return (
+    <Section title="Links">
+      <Switch
+        label="Open ClickUp links here on Cmd/Ctrl+click"
+        checked={on === true}
+        disabled={on === null || read(st.settingsSaving)}
+        onChange={(v) => void st.saveLinkDefault(v)}
+      />
+      <Text size="xs" muted>
+        Off: they open in your browser, and ClickUp Tasks stays in the link's menu.
+      </Text>
+    </Section>
+  )
+}
+
 function Data() {
   const saving = read(st.settingsSaving)
   const notice = read(st.settingsNotice)
@@ -200,6 +217,8 @@ export function SettingsView() {
       </Section>
       <Separator />
       <Notifications state={state} />
+      <Separator />
+      <Links />
       <Separator />
       <Data />
       <Separator />

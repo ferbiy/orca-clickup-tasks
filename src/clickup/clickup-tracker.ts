@@ -91,9 +91,13 @@ export function createClickUpTracker(http: ClickUpHttp): TaskTracker {
       }
     },
 
-    async getTask(taskId) {
+    async getTask(taskId, customIdTeamId) {
       const json = await http.request<unknown>('GET', `/task/${requireId(taskId, 'taskId')}`, {
-        query: { include_markdown_description: true, include_subtasks: true }
+        query: {
+          include_markdown_description: true,
+          include_subtasks: true,
+          ...(customIdTeamId === undefined ? {} : { custom_task_ids: true, team_id: customIdTeamId })
+        }
       })
       return mapTaskDetail(parseTask(json))
     },

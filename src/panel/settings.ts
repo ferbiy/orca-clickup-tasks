@@ -1,5 +1,5 @@
 // Settings tab state and actions. Atoms only (no hooks in components panels); views call the actions.
-import { atom, read, set } from 'orca'
+import { atom, read, set, settings } from 'orca'
 import type { PluginErrorShape } from '../shared/errors'
 import { toErrorShape } from '../shared/errors'
 import type { PluginSettings, SettingsState } from '../shared/model'
@@ -16,8 +16,37 @@ export const settingsSaving = atom<boolean>('settingsSaving', false)
 /** Success message after Clear cached tasks. */
 export const settingsNotice = atom<string | null>('settingsNotice', null)
 
+/**
+ * Orca's own setting (`contributes.settings`), which decides Cmd/Ctrl+click. Read and written there
+ * and never copied into the plugin's stored settings. null until read.
+ */
+export const OPEN_LINKS_KEY = 'openLinksByDefault'
+export const openLinksByDefault = atom<boolean | null>('openLinksByDefault', null)
+
+export async function loadLinkDefault(): Promise<void> {
+  try {
+    set(openLinksByDefault, (await settings.get(OPEN_LINKS_KEY)) === true)
+  } catch (error) {
+    set(settingsError, toErrorShape(error))
+  }
+}
+
+export async function saveLinkDefault(on: boolean): Promise<void> {
+  set(settingsSaving, true)
+  set(settingsError, null)
+  try {
+    await settings.set(OPEN_LINKS_KEY, on)
+    set(openLinksByDefault, on)
+  } catch (error) {
+    set(settingsError, toErrorShape(error))
+  } finally {
+    set(settingsSaving, false)
+  }
+}
+
 export async function loadSettings(): Promise<void> {
   set(settingsError, null)
+  void loadLinkDefault()
   try {
     const state = await call('settings.get')
     set(settingsState, state)

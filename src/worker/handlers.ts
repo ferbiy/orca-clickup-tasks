@@ -371,7 +371,11 @@ export function registerHandlers(orca: OrcaWorkerApi, s: Services): void {
   )
 
   handle('tasks.list', (input) => r('tasks.list', () => s.tasks.list(input?.refresh === true)))
-  handle('tasks.get', (input) => r('tasks.get', () => s.tasks.get(requireString(input?.taskId, 'taskId'))))
+  handle('tasks.get', (input) =>
+    r('tasks.get', () =>
+      s.tasks.get(requireString(input?.taskId, 'taskId'), typeof input?.teamId === 'string' ? { teamId: input.teamId } : {})
+    )
+  )
   handle('tasks.comments', (input) =>
     r('tasks.comments', () => s.tasks.comments(requireString(input?.taskId, 'taskId'), optionalCursor(input?.before)))
   )

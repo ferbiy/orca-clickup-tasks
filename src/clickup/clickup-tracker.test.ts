@@ -143,6 +143,15 @@ describe('createClickUpTracker', () => {
     )
   })
 
+  test('getTask looks a Custom Task ID up in its Workspace', async () => {
+    const { tracker, calls } = setup([{ status: 200, body: TASK_DETAIL }])
+    await tracker.getTask('DEV-42', '9012')
+    assert.equal(
+      calls[0].url,
+      `${BASE}/task/DEV-42?include_markdown_description=true&include_subtasks=true&custom_task_ids=true&team_id=9012`
+    )
+  })
+
   test('getTask on a missing task is not_found', async () => {
     const { tracker } = setup([{ status: 404, body: NOT_FOUND_BODY }])
     await assert.rejects(tracker.getTask('nope'), (e: unknown) => e instanceof PluginError && e.code === 'not_found')

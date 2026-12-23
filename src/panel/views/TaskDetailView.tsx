@@ -1,7 +1,8 @@
 // Task detail composer: header, properties, description, checklists, subtasks, attachments,
 // comments, then the start form or the run card.
-import { Button, Callout, Collapsible, IconButton, Link, Row, Skeleton, Stack, read } from 'orca'
+import { Button, Callout, Collapsible, IconButton, Link, Row, Skeleton, Stack, Text, read } from 'orca'
 import * as api from '../api'
+import { taskUrl } from '../../shared/task-url'
 import * as s from '../state'
 import { Comments } from './detail/Comments'
 import { Description } from './detail/Description'
@@ -53,6 +54,7 @@ export function TaskDetailView() {
   const screen = read(s.screen)
   const selection = read(s.browseSelection)
   const backTo = screen.name === 'detail' ? screen.backTo : null
+  const failedUrl = taskUrl({ taskId: detail?.taskId ?? '', teamId: (screen.name === 'detail' && screen.teamId) || null })
   const label = backTo
     ? '← Parent task'
     : read(s.activeTab) === 'browse' && selection.list
@@ -92,7 +94,12 @@ export function TaskDetailView() {
       </Row>
       {notice ? <Callout tone={notice.tone}>{notice.text}</Callout> : null}
       {detail?.error ? (
-        <Callout tone="danger">{api.messageFor(detail.error)}</Callout>
+        <Callout tone="danger">
+          <Stack gap="sm">
+            <Text>{api.messageFor(detail.error)}</Text>
+            <Link onPress={() => void api.openInClickUp(failedUrl)}>Open in ClickUp</Link>
+          </Stack>
+        </Callout>
       ) : task ? (
         <>
           <Header task={task} />

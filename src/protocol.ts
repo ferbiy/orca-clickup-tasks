@@ -29,6 +29,7 @@ import type {
   TaskPatch,
   UpdateTaskRequest
 } from './shared/model'
+import type { TaskUrlRef } from './shared/task-url'
 import type { ChatChoices, ChatTarget, SendResult, SendState, SendTemplate } from './shared/send-template'
 
 export {}
@@ -68,8 +69,8 @@ declare module 'orca' {
 
     /** My open tasks in the chosen Lists, from cache; `refresh` fetches from ClickUp first. */
     'tasks.list': { input: { refresh?: boolean }; output: Result<TaskListResult> }
-    /** One task in full, always fetched from ClickUp. */
-    'tasks.get': { input: { taskId: string }; output: Result<TaskDetail> }
+    /** One task in full, always fetched from ClickUp. A Custom Task ID is looked up in `teamId`, else in the selected Workspace. */
+    'tasks.get': { input: { taskId: string; teamId?: string }; output: Result<TaskDetail> }
     /** The statuses of a List (cached per List). */
     'tasks.statuses': { input: { listId: string }; output: Result<StatusOption[]> }
     /** Changes status and/or posts a comment. Refreshes that task in the cache. */
@@ -123,6 +124,8 @@ declare module 'orca' {
 
     /** Copies a ClickUp task link (https://app.clickup.com/…) to the OS clipboard. */
     'clipboard.copyTaskUrl': { input: { url: string }; output: Result<{ ok: true }> }
+    /** The task of a link clicked in Orca that no panel has shown yet; answered once. */
+    'task.takePending': { output: Result<TaskUrlRef | null> }
     /** Everything the Start form needs for one task. */
     'start.options': { input: { taskId: string }; output: Result<StartOptions> }
     /** Creates the worktree, launches the agent with the task prompt, records the link. */
@@ -165,6 +168,8 @@ declare module 'orca' {
   }
 
   interface PluginPanelEvents {
+    /** A ClickUp task link was clicked in Orca: open that task. */
+    'task.open': TaskUrlRef
     /** The task cache changed (refresh, update, start). The panel re-requests 'tasks.list'. */
     'tasks.changed': { fetchedAt: number }
     /** A link was created or its run state changed. */

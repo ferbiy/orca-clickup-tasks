@@ -2,6 +2,7 @@
 // instantly and ClickUp's ~100 requests/minute budget is spent only on explicit refreshes.
 // Only tasks of the chosen Lists (ScopeService) are listed, opened or handed to a start.
 import { PluginError } from '../../shared/errors'
+import { isCustomTaskId } from '../../shared/task-url'
 import type {
   CommentCursor,
   CommentPage,
@@ -87,15 +88,17 @@ export class TaskService {
 
   /**
    * From ClickUp, unless `reuse` is set and the same task was fetched within the memo window.
-   * Also refreshes that task's row in the My Tasks cache.
+   * Also refreshes that task's row in the My Tasks cache. A Custom Task ID is looked up in `teamId`,
+   * else in the selected Workspace.
    */
-  async get(taskId: string, options: { reuse?: boolean } = {}): Promise<TaskDetail> {
+  async get(taskId: string, options: { reuse?: boolean; teamId?: string } = {}): Promise<TaskDetail> {
     if (!taskId) throw new PluginError('invalid_input', 'No task id.')
     const memo = this.recent.get(taskId)
     if (options.reuse && memo && this.deps.clock() - memo.at <= this.detailMemoMs) return memo.task
-    return this.shared(`task:${taskId}`, async () => {
+    const customIdTeamId = isCustomTaskId(taskId) ? options.teamId ?? (await this.deps.auth.session()).teamId : undefined
+    return this.shared(`task:${customIdTeamId ?? ''}:${taskId}`, async () => {
       const tracker = await this.deps.auth.tracker()
-      const task = await tracker.getTask(taskId)
+      const task = await tracker.getTask(taskId, customIdTeamId)
       // Refused before it is cached, shown or used: a task of a List that is not chosen.
       await this.requireScope().assertList(task.list.id)
       this.remember(task)
