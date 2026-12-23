@@ -273,6 +273,11 @@ nothing useful, and the panel works as before. No new permission is needed.
 - **Detail**: title with the Custom Task ID, status, priority, assignees, tags, and a body with the
   location, due date, the description (ClickUp's markdown, untrusted: shown through Orca's sanitizing
   markdown view, as in the panel), checklists, subtasks and the Orca runs started for the task.
+- **Editing** (0.6.0, on an Orca build with plugin task editing): tags, assignees, priority and due
+  date are edited in the detail, and **Comments** opens the latest page (25) with **Load older** and a
+  box to write one. It works as in the panel ([Editing a task](#editing-a-task)): one ClickUp request per
+  change, the old value back with the reason when ClickUp refuses. A Space's tags and a List's people
+  are read when a picker first opens and kept for an hour. Older builds show the values as text.
 - **Actions**: **Send to chat ▾** (see [Send to chat](#send-to-chat-overhedge-build); only with
   templates and an Orca that has chat send), **Status ▾** (the List's statuses; moves the task and refreshes the panel's row),
   **Start <agent> ▾** (your git projects on every host, the one last used for that List first). Start
@@ -343,7 +348,8 @@ palette colour keeps 3:1 contrast on Orca's light and dark backgrounds.
 - If Orca loses the agent's first prompt, the run card shows it for you to paste; the plugin no longer
   retries by typing into the terminal.
 - Not included: creating top-level tasks, time tracking, several accounts at once. The Tasks page
-  has no comments, editing or per-start choices (agent, base branch): use the panel for those.
+  has no comment replies or mentions, no title, description or checklist editing, and no per-start
+  choices (agent, base branch): use the panel for those.
 
 ## Development
 

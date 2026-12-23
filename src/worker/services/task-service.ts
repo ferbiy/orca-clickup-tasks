@@ -276,6 +276,7 @@ export function toSummary(task: TaskDetail): TaskSummary {
     parentId: task.parentId,
     updatedAt: task.updatedAt,
     createdAt: task.createdAt,
-    timeEstimateMs: task.timeEstimateMs
+    timeEstimateMs: task.timeEstimateMs,
+    assignees: task.assignees.map((a) => ({ ...a }))
   }
 }

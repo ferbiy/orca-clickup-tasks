@@ -9,6 +9,7 @@ import { SendStore } from '../stores/send-store'
 import { FakeGateway, FakeTracker, manualClock, MemorySecrets, recordingPoster, taskDetail } from '../testing/fakes'
 import { MemoryKeyValueStore } from '../testing/memory-kv'
 import { AuthService } from './auth-service'
+import { EditService } from './edit-service'
 import { RunWatcher } from './run-watcher'
 import { ScopeService } from './scope-service'
 import { SendService } from './send-service'
@@ -123,7 +124,7 @@ describe('Tasks page: Send to chat menu', () => {
     const transitions = new TransitionService({ tasks: w.tasks, prefs: w.prefs, clock: w.clock.now, log: () => {}, agentLabel })
     const watcher = new RunWatcher({ links, gateway, post: w.post, clock: w.clock.now, agentLabel, settings: () => w.prefs.settings(), onFirstFinish: (l) => transitions.onFirstFinish(l) })
     const start = new StartService({ tasks: w.tasks, prefs: w.prefs, gateway, watcher, transitions, post: w.post, clock: w.clock.now, fence: () => 'F' })
-    const source = new TaskSourceService({ auth: w.auth, tasks: w.tasks, scope: w.scope, start, send: w.send, prefs: w.prefs, links, clock: w.clock.now, agentLabel })
+    const source = new TaskSourceService({ auth: w.auth, tasks: w.tasks, edit: new EditService({ auth: w.auth, tasks: w.tasks, cache: new CacheStore(w.kv), clock: w.clock.now }), scope: w.scope, start, send: w.send, prefs: w.prefs, links, clock: w.clock.now, agentLabel })
     await w.send.saveTemplates([{ ...TRIAGE, target: TARGET }, { ...TRIAGE, id: 'impl', name: 'Implement', target: null }])
     const detail = await source.get('86c1x2a')
     const action = detail.actions?.find((a) => a.id === 'send-to-chat')

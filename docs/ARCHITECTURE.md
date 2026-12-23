@@ -36,6 +36,11 @@ The sections below are the upstream design of `feature/start-task`. This fork ch
   `TaskService.queryTasks` / `TaskTracker.queryTasks` add the Workspace task query for views other
   than "mine, not closed" (one page per call, memoized a minute). `items.ts` maps to the contract's
   shapes and clamps to its limits.
+- **Tasks page editing (0.6.0)**: `worker/task-source/detail-edit.ts` answers the host feature
+  `detail-edit` (contract: Orca's `docs/reference/plugin-authoring.md`, "Editing a task"). `get` adds
+  `fields` and `edit` from the task it already has; the page's dotted `action` ids (`tags.add`,
+  `due.set`, `comments.list`, ...) go to `EditService` and `TaskService.comments`. The task's List and
+  Space are remembered from `get`, so an edit checks the scope without fetching the task again.
 - **Send to chat (0.4.0)**: `shared/send-template.ts` (templates, placeholder rendering, message
   check), `worker/services/send-service.ts` over a `ChatGateway` port (`chat.list` / `chat.send`, the
   Overhedge build's `chat:send`), `worker/stores/send-store.ts` (`prefs.sendTemplates`,

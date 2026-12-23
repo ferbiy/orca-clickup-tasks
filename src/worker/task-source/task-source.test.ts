@@ -1,6 +1,7 @@
 import { assert, describe, test } from 'orca/testing'
 import { PluginError } from '../../shared/errors'
 import { AuthService } from '../services/auth-service'
+import { EditService } from '../services/edit-service'
 import { RunWatcher } from '../services/run-watcher'
 import { ScopeService } from '../services/scope-service'
 import { agentLabel, StartService } from '../services/start-service'
@@ -36,7 +37,8 @@ function world() {
     onFirstFinish: (link) => transitions.onFirstFinish(link)
   })
   const start = new StartService({ tasks, prefs, gateway, watcher, transitions, post, clock: clock.now, fence: () => 'FENCE123' })
-  const source = new TaskSourceService({ auth, tasks, scope, start, prefs, links, clock: clock.now, agentLabel })
+  const edit = new EditService({ auth, tasks, cache, clock: clock.now })
+  const source = new TaskSourceService({ auth, tasks, edit, scope, start, prefs, links, clock: clock.now, agentLabel })
   return { kv, prefs, cache, links, tracker, gateway, posts, clock, auth, tasks, scope, start, source }
 }
 
@@ -316,6 +318,106 @@ function checkBoard(board: Awaited<ReturnType<TaskSourceService['list']>>['board
 }
 
 const BOARD = { board: true, style: { hostDrawsColor: true } }
+
+describe('TaskSourceService editing (Overhedge Tasks page, feature "detail-edit")', () => {
+  const EDITS = { hostDrawsColor: true, hostEditsDetail: true }
+  const due = new Date(2026, 2, 14, 16, 30).getTime()
+
+  test('detail: values and edit support from the task already fetched; other hosts get none', async () => {
+    const w = await connected()
+    w.tracker.detail = taskDetail({ tags: ['backend'], assignees: [{ id: '7', name: 'Linh N.', initials: 'LN' }], priority: 'high', dueDate: due })
+    const plain = await w.source.get('86c1x2a')
+    assert.equal(plain.fields, undefined)
+    assert.match(plain.bodyMarkdown ?? '', /Assignees: Linh/)
+    const calls = w.tracker.calls.length
+    const detail = await w.source.get('86c1x2a', EDITS)
+    assert.equal(w.tracker.calls.length, calls)
+    assert.deepEqual(detail.fields, {
+      tags: [{ value: 'backend', label: 'backend' }],
+      assignees: [{ value: '7', label: 'Linh N.' }],
+      priority: { value: 'high', label: 'High', color: '#f8ae00' },
+      due: { date: '2026-03-14', time: '16:30' }
+    })
+    assert.deepEqual([detail.edit?.tags, detail.edit?.assignees], [{ scope: 'space:s1', create: true }, { scope: 'list:L1' }])
+    assert.ok(!/Assignees|Due/.test(detail.bodyMarkdown ?? ''))
+  })
+
+  test('each edit is one ClickUp write; the task is not fetched again', async () => {
+    const w = await connected()
+    await w.source.get('86c1x2a', EDITS)
+    const before = w.tracker.calls.length
+    await w.source.edit('86c1x2a', 'tags.add', { value: ' billing ' })
+    await w.source.edit('86c1x2a', 'tags.remove', { value: 'backend' })
+    await w.source.edit('86c1x2a', 'assignees.add', { value: '7' })
+    await w.source.edit('86c1x2a', 'assignees.remove', { value: '8' })
+    await w.source.edit('86c1x2a', 'priority.set', { value: null })
+    await w.source.edit('86c1x2a', 'due.set', { due: { date: '2026-03-14', time: '16:30' } })
+    await w.source.edit('86c1x2a', 'due.set', { due: null })
+    assert.deepEqual(w.tracker.calls.slice(before).map((c) => [c.method, c.args[1]]), [
+      ['addTag', 'billing'],
+      ['removeTag', 'backend'],
+      ['updateTask', { assignees: { add: ['7'], remove: [] } }],
+      ['updateTask', { assignees: { add: [], remove: ['8'] } }],
+      ['updateTask', { priority: null }],
+      ['updateTask', { dueDate: { at: due, hasTime: true } }],
+      ['updateTask', { dueDate: null }]
+    ])
+  })
+
+  test('bad values and a List that is no longer chosen never reach ClickUp', async () => {
+    const w = await connected()
+    await w.source.get('86c1x2a', EDITS)
+    const before = w.tracker.calls.length
+    for (const [operation, args] of [
+      ['tags.add', { value: ' ' }],
+      ['assignees.add', { value: 'me' }],
+      ['priority.set', { value: 'top' }],
+      ['priority.set', {}],
+      ['due.set', { due: { date: '2026-02-30' } }],
+      ['due.set', { due: { date: 'today' } }],
+      ['due.set', {}],
+      ['comments.list', { cursor: 'x' }],
+      ['comments.add', { text: '' }],
+      ['tags.rename', { value: 'a' }]
+    ] as const) {
+      await rejects(w.source.edit('86c1x2a', operation, args), 'invalid_input')
+    }
+    await w.scope.set({ spaces: [], folders: [], lists: [{ id: 'L2', spaceId: 's1' }] })
+    await rejects(w.source.edit('86c1x2a', 'tags.add', { value: 'x' }), 'out_of_scope')
+    assert.deepEqual(w.tracker.calls.slice(before).filter((c) => !c.method.startsWith('listSpace')), [])
+  })
+
+  test('tags and members are read once and cached; a created tag joins the list', async () => {
+    const w = await connected()
+    await w.source.get('86c1x2a', EDITS)
+    const tags = () => w.source.edit('86c1x2a', 'tags.options', {})
+    assert.deepEqual(await tags(), { options: [{ value: 'backend', label: 'backend' }, { value: 'billing', label: 'billing' }] })
+    await w.source.edit('86c1x2a', 'tags.add', { value: 'api' })
+    assert.deepEqual(((await tags()) as { options: { value: string }[] }).options.map((o) => o.value), ['api', 'backend', 'billing'])
+    assert.equal(w.tracker.count('listSpaceTags'), 1)
+    await w.source.edit('86c1x2a', 'assignees.options', {})
+    assert.deepEqual(await w.source.edit('86c1x2a', 'assignees.options', {}), { options: [{ value: 'u1', label: 'Linh N.' }] })
+    assert.equal(w.tracker.count('listMembers'), 1)
+  })
+
+  test('comments: one page at a time, HTML as text; a new one answers with its author', async () => {
+    const w = await connected()
+    await w.source.get('86c1x2a', EDITS)
+    w.tracker.comments = {
+      comments: [{ id: 'c1', author: null, text: '<b>hi</b>', assignee: null, resolved: false, createdAt: 1000, replyCount: 2 }],
+      next: { start: 1000, startId: 'c1' }
+    }
+    assert.deepEqual(await w.source.edit('86c1x2a', 'comments.list', {}), {
+      comments: [{ id: 'c1', bodyMarkdown: '\\<b>hi\\</b>', createdAt: '1970-01-01T00:00:01.000Z', replyCount: 2 }],
+      nextCursor: '1000:c1'
+    })
+    await w.source.edit('86c1x2a', 'comments.list', { cursor: '1000:c1' })
+    assert.deepEqual(w.tracker.calls.at(-1)?.args, ['86c1x2a', { start: 1000, startId: 'c1' }])
+    assert.deepEqual(await w.source.edit('86c1x2a', 'comments.add', { text: 'done' }), {
+      comment: { id: 'posted', author: 'Linh N.', bodyMarkdown: 'done', createdAt: '1970-01-01T00:00:00.005Z' }
+    })
+  })
+})
 
 describe('TaskSourceService board (Overhedge Tasks page, feature "board")', () => {
   test('one List: its statuses as columns in workflow order; cards name their column and assignees', async () => {

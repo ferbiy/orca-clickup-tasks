@@ -13,12 +13,14 @@ import type { StatusOption, TaskSummary } from '../../shared/model'
 import { LIST_IDS_PER_REQUEST } from '../../tracker/tracker'
 import type { Clock } from '../ports'
 import type { AuthService } from '../services/auth-service'
+import type { EditService } from '../services/edit-service'
 import type { ScopeService } from '../services/scope-service'
 import type { SendService } from '../services/send-service'
 import type { StartService } from '../services/start-service'
 import type { TaskService } from '../services/task-service'
 import type { LinkStore } from '../stores/link-store'
 import type { PrefsStore } from '../stores/prefs-store'
+import { detailEdit, DetailEditService } from './detail-edit'
 import {
   alignToBoard,
   boardOf,
@@ -74,8 +76,9 @@ export interface ListAnswer {
 }
 
 export interface TaskSourceDeps {
-  auth: Pick<AuthService, 'session'>
-  tasks: Pick<TaskService, 'list' | 'get' | 'statuses' | 'cachedStatuses' | 'update' | 'queryTasks'>
+  auth: Pick<AuthService, 'session' | 'state'>
+  tasks: Pick<TaskService, 'list' | 'get' | 'statuses' | 'cachedStatuses' | 'update' | 'queryTasks' | 'comments' | 'assertList'>
+  edit: Pick<EditService, 'patch' | 'tag' | 'members' | 'spaceTags' | 'addComment'>
   scope: Pick<ScopeService, 'get' | 'isEmpty' | 'lists'>
   start: Pick<StartService, 'projects' | 'run'>
   /** "Send to chat" (Overhedge build with chat.send); absent in older wiring and tests. */
@@ -91,7 +94,11 @@ type View = { list: string; assignee: 'me' | 'anyone'; status: string; closed: '
 export class TaskSourceService {
   private pages = new Map<string, { at: number; tasks: TaskSummary[]; lastPage: boolean }>()
 
-  constructor(private readonly deps: TaskSourceDeps) {}
+  private readonly edits: DetailEditService
+
+  constructor(private readonly deps: TaskSourceDeps) {
+    this.edits = new DetailEditService(deps)
+  }
 
   async list(params: ListParams): Promise<ListAnswer> {
     let userId: string
@@ -192,7 +199,21 @@ export class TaskSourceService {
     const actions = detailActions({ task, statuses, projects, rememberedProjectId: remembered, agentLabel: this.deps.agentLabel(settings.defaultAgent), style })
     const send = this.deps.send ? await this.deps.send.state() : null
     if (send?.available && send.templates.length > 0) actions.push(sendAction(send))
-    return { item: toDetailItem(task, style), bodyMarkdown: detailMarkdown(task, links), actions }
+    this.edits.remember(task)
+    return {
+      item: toDetailItem(task, style),
+      bodyMarkdown: detailMarkdown(task, links, style),
+      actions,
+      ...(style.hostEditsDetail ? detailEdit(task) : {})
+    }
+  }
+
+  /** One of the page's own operations (`tags.add`, `comments.list`, ...); see detail-edit.ts. */
+  async edit(itemId: string, operation: string, args: Record<string, unknown>): Promise<unknown> {
+    const result = await this.edits.run(requireItemId(itemId), operation, args)
+    // A ClickUp page read before an assignee or priority change still has the old row.
+    if (/^(assignees|priority|due)\./.test(operation) && operation !== 'assignees.options') this.pages.clear()
+    return result
   }
 
   async action(params: { itemId: string; actionId: string; value?: string; style?: StatusStyle }): Promise<{ message?: string; detail?: SourceDetail }> {

@@ -4,6 +4,7 @@
 // page's arguments does nothing (no ClickUp request) or says what the command is for.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { messageOf, PluginError } from '../../shared/errors'
+import { DETAIL_EDIT_FEATURE } from './detail-edit'
 import { BOARD_FEATURE, STATUS_COLOR_FEATURE, TASK_SOURCE_ID, type StatusStyle } from './items'
 import type { ListParams, TaskSourceService } from './task-source-service'
 
@@ -24,7 +25,8 @@ function text(args: unknown, key: string): string | undefined {
  */
 export function parseStyle(args: unknown): StatusStyle {
   const features = field(args, 'features')
-  return { hostDrawsColor: Array.isArray(features) && features.includes(STATUS_COLOR_FEATURE) }
+  const has = (feature: string) => Array.isArray(features) && features.includes(feature)
+  return { hostDrawsColor: has(STATUS_COLOR_FEATURE), ...(has(DETAIL_EDIT_FEATURE) ? { hostEditsDetail: true } : {}) }
 }
 
 /** True when the asking host draws a Kanban board (an exact `board` entry in `features`). */
@@ -98,6 +100,8 @@ export function registerTaskSource(
     const itemId = text(args, 'itemId')
     const actionId = text(args, 'actionId')
     if (itemId === undefined || actionId === undefined) throw new PluginError('invalid_input', PALETTE_HINT)
+    // The page's own operations have a dot; this source's actions are kebab-case.
+    if (actionId.includes('.')) return deps.source.edit(itemId, actionId, args as Record<string, unknown>)
     const value = text(args, 'value')
     return deps.source.action({ itemId, actionId, ...(value !== undefined ? { value } : {}), style: parseStyle(args) })
   })

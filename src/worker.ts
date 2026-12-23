@@ -106,7 +106,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   registerLinkHandler(orca)
 
   // Orca's Tasks page (Overhedge build): same services, caches and request budget as the panel.
-  const source = new TaskSourceService({ auth, tasks, scope, start, send, prefs, links, clock, agentLabel })
+  const source = new TaskSourceService({ auth, tasks, edit, scope, start, send, prefs, links, clock, agentLabel })
   registerTaskSource(orca, { source, onAuthInvalid: () => auth.invalidate(), log })
 
   orca.events.on('agent.status.changed', (event) => watcher.onAgentStatus(event))

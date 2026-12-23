@@ -5,6 +5,7 @@ import { priorityLabel } from '../../shared/display'
 import type { ProjectOption, StatusOption, TaskDetail, TaskLink, TaskSummary } from '../../shared/model'
 import type { SendState } from '../../shared/send-template'
 import { colorDot, statusColor } from '../../shared/status-color'
+import type { DetailEdit } from './detail-edit'
 
 export const TASK_SOURCE_ID = 'clickup'
 
@@ -34,6 +35,8 @@ export const BOARD_COLUMN_LIMIT = 50
 export interface StatusStyle {
   /** True when the host draws `color` (STATUS_COLOR_FEATURE): labels stay plain names. */
   hostDrawsColor: boolean
+  /** True when the host shows and edits tags, people, priority and due date itself (`detail-edit`). */
+  hostEditsDetail?: boolean
 }
 
 export const DOT_LABELS: StatusStyle = { hostDrawsColor: false }
@@ -80,6 +83,9 @@ export interface SourceDetail {
   item: SourceItem
   bodyMarkdown?: string
   actions?: SourceAction[]
+  /** Values and edit support for a host with the `detail-edit` feature. */
+  fields?: DetailEdit['fields']
+  edit?: DetailEdit['edit']
 }
 
 /** One board column: a status. `value` is its name, what the move action takes. */
@@ -244,13 +250,14 @@ function date(ms: number | null): string | null {
  * The detail body: a properties line, Orca runs of this task, the description (markdown from
  * ClickUp, untrusted: the Tasks page renders it through Orca's sanitizing markdown view, as the
  * panel does), checklists and subtasks. Names and tags are escaped so they stay plain text.
+ * A host that edits the detail shows due date and assignees itself, so the text leaves them out.
  */
-export function detailMarkdown(task: TaskDetail, links: readonly TaskLink[]): string {
+export function detailMarkdown(task: TaskDetail, links: readonly TaskLink[], style: StatusStyle = DOT_LABELS): string {
   const props = [
     `**${inline(taskRef(task))}**`,
     task.location ? inline(task.location) : null,
-    date(task.dueDate) ? `Due ${date(task.dueDate)}` : null,
-    task.assignees.length > 0 ? `Assignees: ${task.assignees.map((a) => inline(a.name)).join(', ')}` : null
+    !style.hostEditsDetail && date(task.dueDate) ? `Due ${date(task.dueDate)}` : null,
+    !style.hostEditsDetail && task.assignees.length > 0 ? `Assignees: ${task.assignees.map((a) => inline(a.name)).join(', ')}` : null
   ].filter((p): p is string => p !== null)
   const parts = [props.join(' · ')]
   for (const link of links.slice(0, 5)) {

@@ -54,11 +54,19 @@ export class EditService {
     return saved
   }
 
-  async tag(taskId: string, name: string, action: 'add' | 'remove'): Promise<{ ok: true }> {
+  /** With `spaceId`, a tag ClickUp just created joins that Space's cached tags. */
+  async tag(taskId: string, name: string, action: 'add' | 'remove', spaceId: string | null = null): Promise<{ ok: true }> {
     const tracker = await this.deps.auth.tracker()
     if (action === 'add') await tracker.addTag(taskId, name)
     else await tracker.removeTag(taskId, name)
     await this.deps.tasks.wrote(taskId, {})
+    if (action === 'add' && spaceId !== null) {
+      const now = this.deps.clock()
+      const cached = await this.deps.cache.readSpaceTags(spaceId, now, this.pickerMaxAgeMs)
+      if (cached && !cached.some((t) => t.toLowerCase() === name.toLowerCase())) {
+        await this.deps.cache.writeSpaceTags(spaceId, now, [...cached, name].sort((a, b) => a.localeCompare(b)))
+      }
+    }
     return { ok: true as const }
   }
 
