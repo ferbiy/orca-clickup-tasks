@@ -231,10 +231,22 @@ when a Space is expanded in the Tree. Selecting a List runs `browse.tasks({listI
 includeClosed})`. **Load more** asks for the next page (100 tasks a page) until `lastPage`.
 
 **Detail.** `tasks.get` and `start.options` run in parallel, followed by `tasks.statuses`.
-`tasks.comments({taskId})` loads alongside and never blocks the render. **Load older** passes the
+`tasks.comments({taskId})` loads only when the Comments section is open. **Load older** passes the
 `next` cursor (`start` + `start_id` of the oldest comment shown). An attachment opens with
 `shell.openExternal`, only from a press, and only when its https URL belongs to the loaded task.
 Long text is capped below the 16 KiB-per-text render limit.
+
+**Edit.** `panel/edit.ts` applies a change to the open task, queues one request for that field
+(`tasks.patch`, `tasks.tag`, `comments.create`…) on one chain, and on failure undoes only that change
+and shows why beside the field. No write reads the task again: the answer carries `updatedAt`, and
+`TaskService.wrote` patches the cached list row. Only name and description are guarded: their save
+reads the task once first and is refused as `conflict` when that text changed since it was opened.
+A checklist write reads the task only when ClickUp's answer lacks the checklist.
+
+**People and tags.** `tasks.spaceTags` and `tasks.members` load with their picker and are cached for
+1 hour, tags and members of a public Space per Space, members of a private Space per List.
+`GET /list/{id}/member` lists only people added explicitly, so a public Space offers all Workspace
+members, and a private one its Space members plus the List's own.
 
 **Start.** `start.options({taskId})` returns the local git projects (folders, hidden and non-local
 projects are excluded in v0.1), the project remembered for the task's List, the agents, the workspace

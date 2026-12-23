@@ -1,22 +1,24 @@
 // Panel edit actions (Phase 8a + 8b): the only panel code that writes tasks, checklists,
-// subtasks and comments. Reads/answers come through api.call; writes queue on one chain.
+// subtasks and comments. Every write shows at once, queues on one chain, and undoes only its own
+// change when ClickUp refuses it. No write fetches the task again.
 import { read, set, update } from 'orca'
 import { toErrorShape } from '../shared/errors'
-import { parseDateInput, parseDuration, parseTaskRef } from '../shared/edit'
+import { applyPeopleDelta, applyTaskPatch, onDay, parseDateInput, parseDuration, parseTaskRef } from '../shared/edit'
 import { pickDoneStatus, pickOpenStatus } from '../shared/status-pick'
 import type {
   Checklist,
-  StatusOption,
   ChecklistAction,
   CommentInput,
   EditableField,
   Person,
+  PostedComment,
   Priority,
   TaskComment,
   TaskDetail,
-  TaskPatch
+  TaskPatch,
+  TextGuard
 } from '../shared/model'
-import { call, isOpen, loadComments, MESSAGES, messageFor, patchRows, reloadTask, toggleReplies } from './api'
+import { call, isOpen, MESSAGES, messageFor, patchRows, reloadTask } from './api'
 import * as s from './state'
 
 const NO_PERMISSION = 'No permission in ClickUp. The field is now read-only.'
@@ -75,104 +77,157 @@ export function closePicker(): void {
   set(s.picker, null)
 }
 
-/** Members for the people pickers; the worker caches them for an hour. */
+/** Who can see the open task's List; the worker caches them for an hour. */
 export async function loadMembers(refresh: boolean): Promise<void> {
-  if (read(s.membersLoading) || (!refresh && read(s.members))) return
-  set(s.membersLoading, true)
+  const task = read(s.detail)?.task
+  if (!task) return
+  const listId = task.list.id
+  if (read(s.membersLoading) === listId || (!refresh && read(s.members)?.listId === listId)) return
+  set(s.membersLoading, listId)
+  set(s.pickerError, null)
   try {
-    set(s.members, await call('workspace.members', { refresh }))
+    set(s.members, { listId, people: await call('tasks.members', { listId, spaceId: task.spaceId, refresh }) })
   } catch (error) {
-    set(s.notice, { tone: 'warning', text: messageFor(error) })
+    set(s.pickerError, messageFor(error))
   } finally {
-    set(s.membersLoading, false)
+    update(s.membersLoading, (id) => (id === listId ? null : id))
   }
+}
+
+/** The people a picker may offer for `task`, or null while they are not loaded. */
+export function membersFor(task: TaskDetail): Person[] | null {
+  const loaded = read(s.members)
+  return loaded?.listId === task.list.id ? loaded.people : null
 }
 
 /** The open task's Space tags; the worker caches them for an hour. */
 export async function loadSpaceTags(refresh: boolean): Promise<void> {
-  const task = read(s.detail)?.task
-  if (!task?.spaceId || read(s.spaceTagsLoading)) return
-  const loaded = read(s.spaceTags)
-  if (!refresh && loaded?.spaceId === task.spaceId) return
-  set(s.spaceTagsLoading, true)
+  const spaceId = read(s.detail)?.task?.spaceId
+  if (!spaceId || read(s.spaceTagsLoading) === spaceId) return
+  if (!refresh && read(s.spaceTags)?.spaceId === spaceId) return
+  set(s.spaceTagsLoading, spaceId)
+  set(s.pickerError, null)
   try {
-    const tags = await call('tasks.spaceTags', { spaceId: task.spaceId, refresh })
-    set(s.spaceTags, { spaceId: task.spaceId, tags })
+    set(s.spaceTags, { spaceId, tags: await call('tasks.spaceTags', { spaceId, refresh }) })
   } catch (error) {
-    set(s.notice, { tone: 'warning', text: messageFor(error) })
+    set(s.pickerError, messageFor(error))
   } finally {
-    set(s.spaceTagsLoading, false)
+    update(s.spaceTagsLoading, (id) => (id === spaceId ? null : id))
   }
 }
 
-/** What the open task looks like once `patch` lands — the optimistic swap, rolled back on error. */
-function applyPatch(task: TaskDetail, patch: TaskPatch): TaskDetail {
-  const next = { ...task }
-  if (patch.name !== undefined) next.name = patch.name
-  if (patch.markdownDescription !== undefined) next.description = patch.markdownDescription
-  if (patch.status !== undefined) {
-    const found = read(s.detail)?.statuses?.find((st) => st.name === patch.status)
-    next.status = { name: patch.status, type: found?.type ?? task.status.type, color: found?.color ?? null }
-  }
-  if (patch.priority !== undefined) next.priority = patch.priority
-  if (patch.dueDate !== undefined) next.dueDate = patch.dueDate === null ? null : patch.dueDate.at
-  if (patch.startDate !== undefined) next.startDate = patch.startDate === null ? null : patch.startDate.at
-  if (patch.timeEstimateMs !== undefined) next.timeEstimateMs = patch.timeEstimateMs
-  if (patch.parentId !== undefined) next.parentId = patch.parentId
-  if (patch.assignees !== undefined) next.assignees = memberDelta(task.assignees, patch.assignees)
-  if (patch.watchers !== undefined) next.watchers = memberDelta(task.watchers, patch.watchers)
-  return next
+/** Loads the choices of a picker restored open with the panel. */
+export function resumePickers(taskId: string): void {
+  if (read(s.picker)?.taskId === taskId) void loadMembers(false)
+  if (read(s.editing)?.taskId === taskId && read(s.editing)?.field === 'tags') void loadSpaceTags(false)
 }
 
-function memberDelta(people: Person[], delta: { add: string[]; remove: string[] }): Person[] {
-  const dropping = new Set(delta.remove)
-  const next = people.filter((p) => !dropping.has(p.id))
-  for (const id of delta.add) {
-    if (next.some((p) => p.id === id)) continue
-    next.push(read(s.members)?.find((m) => m.id === id) ?? { id, name: id, initials: id.slice(0, 2).toUpperCase() })
-  }
-  return next
-}
-
-// One write at a time: an answer must land before the next PUT leaves.
+// One write at a time: an answer must land before the next request leaves.
 let saveChain: Promise<unknown> = Promise.resolve()
 
-/** Queues a task patch; the write is serialised with the others. */
-export function saveTask(patch: TaskPatch, field: EditableField): void {
-  saveChain = saveChain.then(() => doSave(patch, field))
+function startSaving(field: EditableField): void {
+  update(s.saving, (all) => [...all, field])
 }
 
-async function doSave(patch: TaskPatch, field: EditableField): Promise<void> {
+/** Ends one write of `field`; another one may still be queued. */
+function endSaving(field: EditableField): void {
+  update(s.saving, (all) => {
+    const at = all.indexOf(field)
+    return at < 0 ? all : [...all.slice(0, at), ...all.slice(at + 1)]
+  })
+}
+
+function changeTask(taskId: string, change: (task: TaskDetail) => TaskDetail): void {
+  update(s.detail, (d) => (d && d.taskId === taskId && d.task ? { ...d, task: change(d.task) } : d))
+}
+
+/** Whether the open editor is the one that sends `field` (its own error line shows the failure). */
+function isEditorOf(editing: s.EditingState | null, field: EditableField): boolean {
+  if (!editing || field === 'tags') return false
+  if (field === 'checklists') return /^(checklist|item)/.test(editing.field)
+  return editing.field === field || (field === 'subtasks' && editing.field === 'subtaskNew')
+}
+
+interface TaskWrite<T> {
+  field: EditableField
+  /** The change as it shows at once. */
+  apply: (task: TaskDetail) => TaskDetail
+  /** Takes back only this change. */
+  undo: (task: TaskDetail) => TaskDetail
+  send: () => Promise<T>
+  /** The task once ClickUp accepted; default: `apply` again, in case the task reloaded meanwhile. */
+  confirm?: (task: TaskDetail, answer: T) => TaskDetail
+}
+
+function writeTask<T>(w: TaskWrite<T>): void {
   const taskId = read(s.detail)?.task?.id
-  const snapshot = read(s.detail)?.task ?? null
-  if (!taskId || !snapshot) return
-  update(s.saving, (all) => [...all.filter((f) => f !== field), field])
+  if (!taskId) return
+  startSaving(w.field)
+  update(s.fieldErrors, ({ [w.field]: _old, ...rest }) => rest)
   update(s.editing, (e) => (e ? { ...e, error: null } : e))
-  try {
-    update(s.detail, (d) => (d && d.taskId === taskId ? { ...d, task: applyPatch(snapshot, patch) } : d))
-    // Optimistic concurrency applies to the long text fields only (spec): other fields are plain writes.
-    const guard = patch.name !== undefined || patch.markdownDescription !== undefined ? snapshot.updatedAt : undefined
-    const fresh = await call('tasks.patch', { taskId, patch, ...(guard !== undefined ? { expectedUpdatedAt: guard } : {}) })
-    if (!isOpen(taskId)) return
-    update(s.detail, (d) => (d && d.taskId === taskId ? { ...d, task: fresh, error: null } : d))
-    patchRows(fresh)
-    if (read(s.editing)?.field === field) set(s.editing, null)
-  } catch (error) {
-    if (!isOpen(taskId)) return
-    const shape = toErrorShape(error)
-    update(s.detail, (d) => (d && d.taskId === taskId ? { ...d, task: snapshot } : d))
-    if (shape.code === 'forbidden') return lockField(taskId, field)
-    if (shape.code === 'conflict') {
-      // The draft stays open; the task reloads underneath it (reloadTask clears the notice, so it goes last).
-      void reloadTask()
-      set(s.notice, { tone: 'warning', text: MESSAGES.conflict })
-      return
+  changeTask(taskId, w.apply)
+  saveChain = saveChain.then(async () => {
+    try {
+      const answer = await w.send()
+      if (!isOpen(taskId)) return
+      changeTask(taskId, (task) => (w.confirm ? w.confirm(task, answer) : w.apply(task)))
+      const task = read(s.detail)?.task
+      if (task) patchRows(task)
+      if (isEditorOf(read(s.editing), w.field)) set(s.editing, null)
+    } catch (error) {
+      if (!isOpen(taskId)) return
+      changeTask(taskId, w.undo)
+      const { code } = toErrorShape(error)
+      if (code === 'forbidden') return lockField(taskId, w.field)
+      if (code === 'conflict') {
+        // The draft stays open; the task reloads underneath it (reloadTask clears the notice, so it goes last).
+        void reloadTask()
+        set(s.notice, { tone: 'warning', text: MESSAGES.conflict })
+        return
+      }
+      if (isEditorOf(read(s.editing), w.field)) update(s.editing, (e) => (e ? { ...e, error: messageFor(error) } : e))
+      else update(s.fieldErrors, (all) => ({ ...all, [w.field]: messageFor(error) }))
+    } finally {
+      endSaving(w.field)
     }
-    update(s.editing, (e) => (e && e.field === field ? { ...e, error: messageFor(error) } : e))
-    set(s.notice, { tone: 'danger', text: messageFor(error) })
-  } finally {
-    update(s.saving, (all) => all.filter((f) => f !== field))
-  }
+  })
+}
+
+/** The TaskDetail fields a patch key changes, to put them back. */
+const PATCHED = {
+  name: 'name', markdownDescription: 'description', status: 'status', priority: 'priority', dueDate: 'dueDate',
+  startDate: 'startDate', timeEstimateMs: 'timeEstimateMs', parentId: 'parentId'
+} as const
+
+/** Sends one field's patch. `undo` is needed only where edits of a field can overlap (people). */
+export function saveTask(patch: TaskPatch, field: EditableField, people: Person[] = [], undo?: TaskWrite<unknown>['undo']): void {
+  const before = read(s.detail)?.task
+  if (!before) return
+  const statuses = read(s.detail)?.statuses ?? []
+  const apply = (task: TaskDetail) => applyTaskPatch(task, patch, { statuses, people })
+  const restored = Object.fromEntries(
+    Object.keys(patch).flatMap((key) => (key in PATCHED ? [[PATCHED[key as keyof typeof PATCHED], before[PATCHED[key as keyof typeof PATCHED]]]] : []))
+  )
+  // Only the long text fields are checked against someone else's edit; the others are plain writes.
+  const guard: TextGuard | null =
+    patch.name === undefined && patch.markdownDescription === undefined
+      ? null
+      : {
+          updatedAt: before.updatedAt,
+          ...(patch.name === undefined ? {} : { name: before.name }),
+          ...(patch.markdownDescription === undefined ? {} : { markdownDescription: before.description })
+        }
+  writeTask({
+    field,
+    apply,
+    undo: undo ?? ((task) => ({ ...task, ...restored })),
+    send: () => call('tasks.patch', { taskId: before.id, patch, ...(guard ? { guard } : {}) }),
+    confirm: (task, saved) => ({
+      ...apply(task),
+      updatedAt: saved.updatedAt ?? task.updatedAt,
+      ...(patch.markdownDescription !== undefined && saved.description !== null ? { description: saved.description } : {})
+    })
+  })
 }
 
 /** Title editing: Enter or Save sends it; the same name just closes. */
@@ -235,14 +290,28 @@ export function saveDate(field: 'dueDate' | 'startDate'): void {
   saveTask(field === 'dueDate' ? { dueDate: value } : { startDate: value }, field)
 }
 
-/** A date row's quick buttons: a preset text run through the same parser path. */
-export function setDatePreset(field: 'dueDate' | 'startDate', text: string): void {
-  update(s.editing, (e) => (e && e.field === field ? { ...e, draft: text } : e))
-  if (text === '') {
-    // Clear commits at once.
-    const task = read(s.detail)?.task
-    if (task) saveTask(field === 'dueDate' ? { dueDate: null } : { startDate: null }, field)
-  }
+/** Opens a date row's picker on the month of its date. */
+export function openDate(field: 'dueDate' | 'startDate', draft: string): void {
+  set(s.dateMonth, null)
+  startEdit(field, draft)
+}
+
+/** Shows another month in the date picker. */
+export function showMonth(year: number, month: number): void {
+  const first = new Date(year, month, 1)
+  set(s.dateMonth, { year: first.getFullYear(), month: first.getMonth() })
+}
+
+/** One press in the date picker: a day, a preset ('today', '+1w') or '' to clear. Closes the picker and saves. */
+export function pickDate(field: 'dueDate' | 'startDate', choice: string | { year: number; month: number; day: number }): void {
+  const task = read(s.detail)?.task
+  if (!task) return
+  const current = task[field]
+  const value = typeof choice === 'string' ? parseDateInput(choice, Date.now()) : onDay(choice.year, choice.month, choice.day, current)
+  if (value === 'invalid') return
+  cancelEdit()
+  if ((value?.at ?? null) === current) return
+  saveTask(field === 'dueDate' ? { dueDate: value } : { startDate: value }, field)
 }
 
 export function saveEstimate(): void {
@@ -269,64 +338,72 @@ export function saveParent(): void {
   saveTask({ parentId: id }, 'parent')
 }
 
-/** Queues a tag write on the same chain as the patches. */
-export function saveTag(name: string, action: 'add' | 'remove'): void {
-  saveChain = saveChain.then(() => doSaveTag(name, action))
+function insertAt<T>(items: readonly T[], at: number, item: T): T[] {
+  return [...items.slice(0, at), item, ...items.slice(at)]
 }
 
-async function doSaveTag(name: string, action: 'add' | 'remove'): Promise<void> {
-  const taskId = read(s.detail)?.task?.id
-  const snapshot = read(s.detail)?.task ?? null
-  if (!taskId || !snapshot) return
-  const field: EditableField = 'tags'
-  update(s.saving, (all) => [...all.filter((f) => f !== field), field])
-  try {
-    update(s.detail, (d) =>
-      d && d.taskId === taskId
-        ? { ...d, task: { ...snapshot, tags: action === 'add' ? [...snapshot.tags.filter((t) => t !== name), name] : snapshot.tags.filter((t) => t !== name) } }
-        : d
-    )
-    const fresh = await call('tasks.tag', { taskId, name, action })
-    if (!isOpen(taskId)) return
-    update(s.detail, (d) => (d && d.taskId === taskId ? { ...d, task: fresh, error: null } : d))
-    patchRows(fresh)
-    // A new name may have created a Space tag; next edit shows it in the suggestions.
-    update(s.spaceTags, (st) => (st && action === 'add' && !st.tags.includes(name) ? { ...st, tags: [...st.tags, name] } : st))
-  } catch (error) {
-    if (!isOpen(taskId)) return
-    update(s.detail, (d) => (d && d.taskId === taskId ? { ...d, task: snapshot } : d))
-    if (toErrorShape(error).code === 'forbidden') return lockField(taskId, field)
-    update(s.editing, (e) => (e && e.field === field ? { ...e, error: messageFor(error) } : e))
-    set(s.notice, { tone: 'danger', text: messageFor(error) })
-  } finally {
-    update(s.saving, (all) => all.filter((f) => f !== field))
-  }
-}
-
-/** Tags row: Enter on the Input creates/adds the draft tag; a suggestion adds by name. */
+/** Adds a tag by name. ClickUp creates the Space tag when it does not exist. */
 export function addTag(name: string): void {
   const tag = name.trim()
-  if (tag === '' || tag.length > 1024) return
   const task = read(s.detail)?.task
-  if (!task || task.tags.includes(tag)) return
-  saveTag(tag, 'add')
+  if (!task || tag === '' || tag.length > 1024 || task.tags.includes(tag)) return
   update(s.editing, (e) => (e && e.field === 'tags' ? { ...e, draft: '' } : e))
+  writeTask({
+    field: 'tags',
+    apply: (t) => (t.tags.includes(tag) ? t : { ...t, tags: [...t.tags, tag] }),
+    undo: (t) => ({ ...t, tags: t.tags.filter((x) => x !== tag) }),
+    send: async () => {
+      await call('tasks.tag', { taskId: task.id, name: tag, action: 'add' })
+      update(s.spaceTags, (st) => (st && st.spaceId === task.spaceId && !st.tags.includes(tag) ? { ...st, tags: [...st.tags, tag] } : st))
+    }
+  })
 }
 
 export function removeTag(name: string): void {
-  saveTag(name, 'remove')
+  const task = read(s.detail)?.task
+  const at = task?.tags.indexOf(name) ?? -1
+  if (!task || at < 0) return
+  writeTask({
+    field: 'tags',
+    apply: (t) => ({ ...t, tags: t.tags.filter((x) => x !== name) }),
+    undo: (t) => (t.tags.includes(name) ? t : { ...t, tags: insertAt(t.tags, at, name) }),
+    send: () => call('tasks.tag', { taskId: task.id, name, action: 'remove' })
+  })
 }
 
-/** A member press in the assignees/watchers picker: toggles the person via an add/remove patch. */
+/** The Space's tags the picker offers for `query`: not on the task yet, at most 20. */
+export function tagChoices(task: TaskDetail, query: string): string[] {
+  const loaded = read(s.spaceTags)
+  const q = query.trim().toLowerCase()
+  if (!loaded || loaded.spaceId !== task.spaceId) return []
+  return loaded.tags.filter((t) => !task.tags.includes(t) && t.toLowerCase().includes(q)).slice(0, 20)
+}
+
+/** Enter in the tag search: the exact match, else the first one. Never creates a tag. */
+export function addFirstTag(query: string): void {
+  const task = read(s.detail)?.task
+  if (!task || query.trim() === '') return
+  const choices = tagChoices(task, query)
+  const tag = choices.find((t) => t.toLowerCase() === query.trim().toLowerCase()) ?? choices[0]
+  if (tag !== undefined) addTag(tag)
+}
+
+/** Adds the person to the assignees or watchers, or takes them off. */
 export function toggleMember(kind: 'assignees' | 'watchers', person: Person): void {
   const task = read(s.detail)?.task
   if (!task) return
-  const current = kind === 'assignees' ? task.assignees : task.watchers
-  const on = current.some((p) => p.id === person.id)
-  const delta = on ? { add: [], remove: [person.id] } : { add: [person.id], remove: [] }
-  saveTask(kind === 'assignees' ? { assignees: delta } : { watchers: delta }, kind)
+  const at = task[kind].findIndex((p) => p.id === person.id)
+  const delta = at >= 0 ? { add: [], remove: [person.id] } : { add: [person.id], remove: [] }
+  saveTask(kind === 'assignees' ? { assignees: delta } : { watchers: delta }, kind, [person], (t) => ({
+    ...t,
+    [kind]:
+      at < 0
+        ? applyPeopleDelta(t[kind], { add: [], remove: [person.id] }, [])
+        : t[kind].some((p) => p.id === person.id)
+          ? t[kind]
+          : insertAt(t[kind], at, person)
+  }))
 }
-
 
 // ── Checklists, subtasks, comments (Phase 8b) ──────────────────────────────
 
@@ -367,34 +444,28 @@ function applyChecklistAction(task: TaskDetail, action: ChecklistAction): TaskDe
   return { ...task, checklists: lists }
 }
 
-/** Queues a checklist write on the same chain as the task patches. */
 export function saveChecklist(action: ChecklistAction): void {
-  saveChain = saveChain.then(() => doSaveChecklist(action))
-}
-
-async function doSaveChecklist(action: ChecklistAction): Promise<void> {
-  const taskId = read(s.detail)?.task?.id
-  const snapshot = read(s.detail)?.task ?? null
-  if (!taskId || !snapshot) return
-  const field: EditableField = 'checklists'
-  update(s.saving, (all) => [...all.filter((f) => f !== field), field])
-  update(s.editing, (e) => (e ? { ...e, error: null } : e))
-  try {
-    update(s.detail, (d) => (d && d.taskId === taskId ? { ...d, task: applyChecklistAction(snapshot, action) } : d))
-    const fresh = await call('tasks.checklist', { taskId, action })
-    if (!isOpen(taskId)) return
-    update(s.detail, (d) => (d && d.taskId === taskId ? { ...d, task: fresh, error: null } : d))
-    patchRows(fresh)
-    if (read(s.editing)?.field.startsWith('checklist')) set(s.editing, null)
-  } catch (error) {
-    if (!isOpen(taskId)) return
-    update(s.detail, (d) => (d && d.taskId === taskId ? { ...d, task: snapshot } : d))
-    if (toErrorShape(error).code === 'forbidden') return lockField(taskId, field)
-    update(s.editing, (e) => (e ? { ...e, error: messageFor(error) } : e))
-    set(s.notice, { tone: 'danger', text: messageFor(error) })
-  } finally {
-    update(s.saving, (all) => all.filter((f) => f !== field))
-  }
+  const before = read(s.detail)?.task
+  if (!before) return
+  const optimistic = applyChecklistAction(before, action)
+  set(s.confirm, null)
+  writeTask({
+    field: 'checklists',
+    apply: (task) => ({ ...task, checklists: optimistic.checklists }),
+    undo: (task) => ({ ...task, checklists: before.checklists }),
+    send: () => call('tasks.checklist', { taskId: before.id, action }),
+    confirm: (task, saved) => {
+      if (action.kind === 'delete' || action.kind === 'deleteItem') return task
+      const id = action.kind === 'create' ? `new:${action.name}` : action.checklistId
+      const shown = task.checklists.find((cl) => cl.id === id)
+      // Without the saved checklist its new ids are unknown: only then is the task read again.
+      if (!saved || saved.items.length !== shown?.items.length) {
+        void reloadTask()
+        return task
+      }
+      return { ...task, checklists: task.checklists.map((cl) => (cl.id === id ? saved : cl)) }
+    }
+  })
 }
 
 /** The status a subtask checkbox flips to: done-kind → first open status, else first done/closed. */
@@ -404,82 +475,47 @@ export function subtaskToggleTarget(sub: { status: { name: string; type: string 
   return done ? pickOpenStatus(statuses) : pickDoneStatus(statuses)
 }
 
-/** Checkbox toggle: a plain status patch on the SUBTASK; the answer is the parent's detail. */
-export function toggleSubtask(parentId: string, subtaskId: string): void {
+/** Checkbox toggle: a plain status patch on the SUBTASK. */
+export function toggleSubtask(subtaskId: string): void {
   const sub = read(s.detail)?.task?.subtasks.find((x) => x.id === subtaskId)
   if (!sub) return
   const next = subtaskToggleTarget(sub)
   if (!next) return
-  saveChain = saveChain.then(() => doSaveSubtaskStatus(parentId, subtaskId, next))
+  const found = read(s.detail)?.statuses?.find((st) => st.name === next)
+  const status: typeof sub.status = { name: next, type: found?.type ?? 'open', color: found?.color ?? null }
+  const withStatus = (to: typeof sub.status) => (task: TaskDetail) => ({
+    ...task,
+    subtasks: task.subtasks.map((x) => (x.id === subtaskId ? { ...x, status: to } : x))
+  })
+  writeTask({
+    field: 'subtasks',
+    apply: withStatus(status),
+    undo: withStatus(sub.status),
+    send: () => call('tasks.patch', { taskId: subtaskId, patch: { status: next } })
+  })
 }
 
-async function doSaveSubtaskStatus(parentId: string, subtaskId: string, status: string): Promise<void> {
-  const snapshot = read(s.detail)?.task ?? null
-  if (!snapshot || snapshot.id !== parentId) return
-  const field: EditableField = 'subtasks'
-  update(s.saving, (all) => [...all.filter((f) => f !== field), field])
-  const found = read(s.detail)?.statuses?.find((st) => st.name === status)
-  const type: StatusOption['type'] = found?.type ?? 'open'
-  const color = found?.color ?? null
-  try {
-    update(s.detail, (d) =>
-      d && d.taskId === parentId
-        ? { ...d, task: { ...snapshot, subtasks: snapshot.subtasks.map((x) => (x.id === subtaskId ? { ...x, status: { name: status, type, color } } : x)) } }
-        : d
-    )
-    const fresh = await call('tasks.patch', { taskId: subtaskId, patch: { status }, answerTaskId: parentId })
-    if (!isOpen(parentId)) return
-    update(s.detail, (d) => (d && d.taskId === parentId ? { ...d, task: fresh, error: null } : d))
-    patchRows(fresh)
-  } catch (error) {
-    if (!isOpen(parentId)) return
-    update(s.detail, (d) => (d && d.taskId === parentId ? { ...d, task: snapshot } : d))
-    if (toErrorShape(error).code === 'forbidden') return lockField(parentId, field)
-    set(s.notice, { tone: 'danger', text: messageFor(error) })
-  } finally {
-    update(s.saving, (all) => all.filter((f) => f !== field))
-  }
-}
-
-/** "Add subtask" Input: creates the subtask in the parent's List and answers the parent detail. */
+/** "Add subtask" Input: creates the subtask in the parent's List. */
 export function createSubtask(name: string): void {
-  const taskId = read(s.detail)?.task?.id
+  const task = read(s.detail)?.task
   const trimmed = name.trim()
-  if (!taskId || trimmed === '' || trimmed.length > 1024) return
-  saveChain = saveChain.then(() => doCreateSubtask(taskId, trimmed))
-}
-
-async function doCreateSubtask(taskId: string, name: string): Promise<void> {
-  const snapshot = read(s.detail)?.task ?? null
-  if (!snapshot) return
-  const field: EditableField = 'subtasks'
-  update(s.saving, (all) => [...all.filter((f) => f !== field), field])
-  try {
-    update(s.detail, (d) =>
-      d && d.taskId === taskId
-        ? { ...d, task: { ...snapshot, subtasks: [...snapshot.subtasks, { id: `new:${name}`, name, status: { name: 'open', type: 'open' as const } }] } }
-        : d
-    )
-    const fresh = await call('tasks.createSubtask', { taskId, name })
-    if (!isOpen(taskId)) return
-    update(s.detail, (d) => (d && d.taskId === taskId ? { ...d, task: fresh, error: null } : d))
-    patchRows(fresh)
-    if (read(s.editing)?.field === 'subtaskNew') set(s.editing, null)
-  } catch (error) {
-    if (!isOpen(taskId)) return
-    update(s.detail, (d) => (d && d.taskId === taskId ? { ...d, task: snapshot } : d))
-    if (toErrorShape(error).code === 'forbidden') return lockField(taskId, field)
-    update(s.editing, (e) => (e && e.field === 'subtaskNew' ? { ...e, error: messageFor(error) } : e))
-    set(s.notice, { tone: 'danger', text: messageFor(error) })
-  } finally {
-    update(s.saving, (all) => all.filter((f) => f !== field))
-  }
+  if (!task || trimmed === '' || trimmed.length > 1024) return
+  const temp = `new:${trimmed}`
+  const status = { name: read(s.detail)?.statuses?.[0]?.name ?? 'open', type: 'open' as const }
+  const without = (t: TaskDetail) => t.subtasks.filter((x) => x.id !== temp)
+  writeTask({
+    field: 'subtasks',
+    apply: (t) => ({ ...t, subtasks: [...without(t), { id: temp, name: trimmed, status }] }),
+    undo: (t) => ({ ...t, subtasks: without(t) }),
+    send: () => call('tasks.createSubtask', { taskId: task.id, listId: task.list.id, name: trimmed }),
+    confirm: (t, created) => ({ ...t, subtasks: [...without(t).filter((x) => x.id !== created.id), created] })
+  })
 }
 
 // ── Comments ─────────────────────────────────────────────────────────────
 
-/** Draft keys: 'new' (composer), `reply:<id>` (inline reply), comment edits use `editing`. */
-export const NEW_COMMENT = 'new'
+/** Draft keys: `new:<taskId>` (composer), `reply:<id>` (inline reply); comment edits use `editing`. */
+export const newCommentKey = (taskId: string): string => `new:${taskId}`
 export const replyDraftKey = (commentId: string): string => `reply:${commentId}`
 
 export function patchCommentDraft(key: string, text: string): void {
@@ -492,10 +528,9 @@ export function applyMention(person: Person): void {
   if (!p) return
   if (p.kind === 'commentAssignee') {
     if (p.commentId) assignComment(p.commentId, person)
-    set(s.picker, null)
     return
   }
-  const key = p.kind === 'mention' ? NEW_COMMENT : replyDraftKey(p.commentId ?? '')
+  const key = p.kind === 'mention' ? newCommentKey(p.taskId) : replyDraftKey(p.commentId ?? '')
   update(s.commentDrafts, (d) => ({ ...d, [key]: `${d[key] ?? ''}@${person.name} ` }))
   update(s.commentMentions, (m) => ({ ...m, [key]: [...(m[key] ?? []), person] }))
   set(s.picker, null)
@@ -520,54 +555,112 @@ function clearDraft(key: string): void {
   })
 }
 
-/** After a comment write: fresh comments plus every thread that was open. */
-async function refreshComments(taskId: string): Promise<void> {
-  const open = Object.entries(read(s.replies))
-    .filter(([, r]) => r.open)
-    .map(([id]) => id)
-  await loadComments(taskId, false)
-  set(s.replies, {})
-  for (const id of open) void toggleReplies(id)
+let sent = 0
+/** True for a comment shown before ClickUp has answered. */
+export const isUnsent = (comment: TaskComment): boolean => comment.id.startsWith('new:')
+
+function changeComments(change: (comments: TaskComment[]) => TaskComment[]): void {
+  update(s.comments, (c) => (c ? { ...c, comments: change(c.comments) } : c))
 }
 
-/** Comment writes queue on the same chain; a draft clears only on success. */
-function queueCommentWrite(draftKey: string | null, work: () => Promise<unknown>): void {
+function changeReplies(commentId: string, change: (items: TaskComment[]) => TaskComment[]): void {
+  update(s.replies, (all) => {
+    const thread = all[commentId]
+    return thread ? { ...all, [commentId]: { ...thread, items: change(thread.items ?? []) } } : all
+  })
+}
+
+interface CommentWrite<T> {
+  /** Where a failure shows: a draft key or a comment id. */
+  key: string
+  apply: () => void
+  undo: () => void
+  send: () => Promise<T>
+  confirm?: (answer: T) => void
+  /** Runs on failure even when another task is open by then. */
+  keep?: () => void
+}
+
+/** Comment writes show at once, queue on the same chain, and never fetch the comments again. */
+function writeComment<T>(w: CommentWrite<T>): void {
   const taskId = read(s.detail)?.task?.id
   if (!taskId) return
-  saveChain = saveChain.then(() => doCommentWrite(taskId, draftKey, work))
+  const field: EditableField = 'comments'
+  startSaving(field)
+  set(s.commentError, null)
+  set(s.confirm, null)
+  w.apply()
+  saveChain = saveChain.then(async () => {
+    try {
+      const answer = await w.send()
+      if (!isOpen(taskId)) return
+      w.confirm?.(answer)
+      if (read(s.editing)?.field === 'commentEdit') set(s.editing, null)
+    } catch (error) {
+      w.keep?.()
+      if (!isOpen(taskId)) return
+      w.undo()
+      if (toErrorShape(error).code === 'forbidden') return lockField(taskId, field)
+      if (read(s.editing)?.field === 'commentEdit') update(s.editing, (e) => (e ? { ...e, error: messageFor(error) } : e))
+      else set(s.commentError, { key: w.key, text: messageFor(error) })
+    } finally {
+      endSaving(field)
+    }
+  })
 }
 
-async function doCommentWrite(taskId: string, draftKey: string | null, work: () => Promise<unknown>): Promise<void> {
-  const field: EditableField = 'comments'
-  update(s.saving, (all) => [...all.filter((f) => f !== field), field])
-  try {
-    await work()
-    if (!isOpen(taskId)) return
-    if (draftKey !== null) clearDraft(draftKey)
-    if (read(s.editing)?.field === 'commentEdit') set(s.editing, null)
-    set(s.confirm, null)
-    await refreshComments(taskId)
-  } catch (error) {
-    if (!isOpen(taskId)) return
-    if (toErrorShape(error).code === 'forbidden') return lockField(taskId, field)
-    update(s.editing, (e) => (e ? { ...e, error: messageFor(error) } : e))
-    set(s.notice, { tone: 'danger', text: messageFor(error) })
-  } finally {
-    update(s.saving, (all) => all.filter((f) => f !== field))
+/** Sends the draft under `key`; `place` changes the list the comment shows in. */
+function postDraft(
+  key: string,
+  place: (change: (items: TaskComment[]) => TaskComment[]) => void,
+  newestFirst: boolean,
+  send: (input: CommentInput) => Promise<PostedComment>
+): void {
+  const input = draftInput(key)
+  if (!input) return
+  const user = read(s.auth)?.user
+  const author = user ? { ...user, initials: user.name.slice(0, 2).toUpperCase() } : null
+  const shown: TaskComment = {
+    id: `new:${++sent}`, author, text: input.text.trimEnd(), assignee: null, resolved: false, createdAt: Date.now(), replyCount: 0
   }
+  writeComment({
+    key,
+    apply: () => {
+      clearDraft(key)
+      place((items) => (newestFirst ? [shown, ...items] : [...items, shown]))
+    },
+    undo: () => place((items) => items.filter((c) => c.id !== shown.id)),
+    keep: () => {
+      // Text typed since then goes after the unsent one.
+      update(s.commentDrafts, (d) => ({ ...d, [key]: d[key] ? `${input.text}\n${d[key]}` : input.text }))
+      update(s.commentMentions, (m) => ({ ...m, [key]: [...input.mentions, ...(m[key] ?? [])] }))
+    },
+    send: () => send(input),
+    confirm: (posted) =>
+      place((items) =>
+        items.some((c) => c.id === posted.id)
+          ? items.filter((c) => c.id !== shown.id)
+          : items.map((c) => (c.id === shown.id ? { ...c, id: posted.id, createdAt: posted.createdAt ?? c.createdAt } : c))
+      )
+  })
 }
 
 export function sendComment(taskId: string): void {
-  const input = draftInput(NEW_COMMENT)
-  if (!input) return
-  queueCommentWrite(NEW_COMMENT, () => call('comments.create', { taskId, comment: input }))
+  postDraft(newCommentKey(taskId), changeComments, true, (comment) => call('comments.create', { taskId, comment }))
 }
 
-export function sendReply(taskId: string, commentId: string): void {
-  const key = replyDraftKey(commentId)
-  const input = draftInput(key)
-  if (!input) return
-  queueCommentWrite(key, () => call('comments.reply', { commentId, comment: input }))
+export function sendReply(commentId: string): void {
+  const place = (change: (items: TaskComment[]) => TaskComment[]) => changeReplies(commentId, change)
+  postDraft(replyDraftKey(commentId), place, false, (comment) => call('comments.reply', { commentId, comment }))
+}
+
+/** Changes one comment's fields at once; a failure puts the old ones back. */
+function editComment(commentId: string, change: Partial<TaskComment>, send: () => Promise<unknown>): void {
+  const before = read(s.comments)?.comments.find((c) => c.id === commentId)
+  if (!before) return
+  const swap = (to: Partial<TaskComment>) => changeComments((all) => all.map((c) => (c.id === commentId ? { ...c, ...to } : c)))
+  const old = Object.fromEntries(Object.keys(change).map((key) => [key, before[key as keyof TaskComment]]))
+  writeComment({ key: commentId, apply: () => swap(change), undo: () => swap(old), send })
 }
 
 /** Opens a comment's inline editor (plain text; mentions in it save as text). */
@@ -583,22 +676,23 @@ export function saveEditedComment(commentId: string): void {
     update(s.editing, (x) => (x ? { ...x, error: 'Comment text must not be empty.' } : x))
     return
   }
-  queueCommentWrite(null, () => call('comments.edit', { commentId, text }))
+  editComment(commentId, { text }, () => call('comments.edit', { commentId, text }))
 }
 
 /** Assign from the picker; unassigning also reopens the comment (ClickUp drops resolved without an assignee). */
 export function assignComment(commentId: string, person: Person | null): void {
-  queueCommentWrite(null, () =>
+  closePicker()
+  editComment(commentId, { assignee: person, ...(person ? {} : { resolved: false }) }, () =>
     call('comments.edit', { commentId, assigneeId: person ? person.id : null, ...(person ? {} : { resolved: false }) })
   )
 }
 
 /** Resolve/Reopen: ClickUp keeps `resolved` only on assigned comments, so the assignee goes along. */
 export function toggleCommentResolved(comment: TaskComment): void {
-  if (!comment.assignee) return
-  queueCommentWrite(null, () =>
-    call('comments.edit', { commentId: comment.id, resolved: !comment.resolved, assigneeId: comment.assignee!.id })
-  )
+  const { assignee } = comment
+  if (!assignee) return
+  const resolved = !comment.resolved
+  editComment(comment.id, { resolved }, () => call('comments.edit', { commentId: comment.id, resolved, assigneeId: assignee.id }))
 }
 
 /** Two-press delete: first press arms `confirm`, the second sends it. */
@@ -608,5 +702,14 @@ export function pressDeleteComment(commentId: string): void {
     set(s.confirm, key)
     return
   }
-  queueCommentWrite(null, () => call('comments.delete', { commentId }))
+  const comments = read(s.comments)?.comments ?? []
+  const at = comments.findIndex((c) => c.id === commentId)
+  const gone = comments[at]
+  if (!gone) return
+  writeComment({
+    key: commentId,
+    apply: () => changeComments((all) => all.filter((c) => c.id !== commentId)),
+    undo: () => changeComments((all) => insertAt(all, all.filter((c) => c.createdAt > gone.createdAt).length, gone)),
+    send: () => call('comments.delete', { commentId })
+  })
 }

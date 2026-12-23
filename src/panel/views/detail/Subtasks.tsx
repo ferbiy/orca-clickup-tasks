@@ -1,11 +1,10 @@
-// Subtasks (8b): a checkbox flips done/open via tasks.patch on the subtask (the answer is the
-// parent's detail); the open IconButton navigates into the subtask; "Add subtask" creates one.
+// Subtasks (8b): a checkbox flips done/open via tasks.patch on the subtask; the open IconButton navigates into the subtask; "Add subtask" creates one.
 import { Button, Checkbox, IconButton, Input, Row, Stack, Text, read } from 'orca'
 import * as api from '../../api'
 import * as edit from '../../edit'
 import * as s from '../../state'
 import type { SubtaskRef, TaskDetail } from '../../../shared/model'
-import { SectionTitle } from './shared'
+import { FieldError, SectionTitle } from './shared'
 import { statusLabel } from '../../../shared/status-color'
 import { hostDrawsBadgeColor, StatusBadge } from '../StatusBadge'
 
@@ -22,7 +21,7 @@ function SubtaskRow({ task, sub }: { task: TaskDetail; sub: SubtaskRef }) {
         label={colored ? sub.name : `${sub.name} · ${statusLabel(sub.status)}`}
         checked={done}
         disabled={locked || busy || target === null}
-        onChange={() => edit.toggleSubtask(task.id, sub.id)}
+        onChange={() => edit.toggleSubtask(sub.id)}
       />
       {colored ? <StatusBadge status={sub.status} /> : null}
       {target === null ? (
@@ -52,6 +51,7 @@ export function Subtasks({ task }: { task: TaskDetail }) {
       {task.subtasks.map((sub) => (
         <SubtaskRow key={sub.id} task={task} sub={sub} />
       ))}
+      <FieldError field="subtasks" />
       {e?.field === 'subtaskNew' ? (
         <Stack gap="xs">
           <Input

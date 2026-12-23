@@ -1,5 +1,5 @@
 import { assert, describe, test } from 'orca/testing'
-import { commentParts, formatDateInput, hasTimeOfDay, parseDateInput, parseDuration, parseTaskRef } from './edit'
+import { commentMarkdown, commentParts, formatDateInput, hasTimeOfDay, monthDays, onDay, parseDateInput, parseDuration, parseTaskRef } from './edit'
 import type { Person } from './model'
 
 const NOON = new Date(2026, 6, 8, 12, 0, 0).getTime() // Wed Jul 8 2026, noon local
@@ -118,4 +118,24 @@ describe('commentParts', () => {
   test('an @name not in the list stays text', () => {
     assert.deepEqual(commentParts('cc @Nobody', [linh]), [{ text: 'cc @Nobody' }])
   })
+})
+
+describe('date picker', () => {
+  test('a month starts on its weekday, Monday first, in whole weeks', () => {
+    const july = monthDays(2026, 6) // Wed Jul 1 2026
+    assert.deepEqual(july.slice(0, 4), [null, null, 1, 2])
+    assert.equal(july.length, 35)
+    assert.equal(monthDays(2028, 1).filter((d) => d !== null).length, 29)
+    assert.deepEqual(monthDays(2026, 1).slice(0, 7), [null, null, null, null, null, null, 1]) // Sun Feb 1 2026
+  })
+  test('another day keeps a set time; a date-only value stays date-only', () => {
+    assert.deepEqual(onDay(2026, 6, 9, null), { at: new Date(2026, 6, 9, 4).getTime(), hasTime: false })
+    assert.deepEqual(onDay(2026, 6, 9, new Date(2026, 6, 1, 14, 30).getTime()), { at: new Date(2026, 6, 9, 14, 30).getTime(), hasTime: true })
+  })
+})
+
+test('commentMarkdown shows HTML as typed text and leaves markdown and code alone', () => {
+  assert.equal(commentMarkdown('**a** < b <img src=x> </b> <!-- c -->'), '**a** < b \\<img src=x> \\</b> \\<!-- c -->')
+  assert.equal(commentMarkdown('`<b>` and ```\n<i>\n``` <u>'), '`<b>` and ```\n<i>\n``` \\<u>')
+  assert.equal(commentMarkdown('one\ntwo\n\nthree'), 'one  \ntwo\n\nthree')
 })

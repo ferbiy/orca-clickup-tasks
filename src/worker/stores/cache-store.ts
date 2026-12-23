@@ -191,16 +191,31 @@ export class CacheStore {
     await this.kv.set(CHILDREN_KEY, map as unknown as JsonValue)
   }
 
-  /** Members of `teamId`, or null when absent, for another team, or older than maxAgeMs. */
-  async readMembers(teamId: string, now: number, maxAgeMs: number): Promise<Person[] | null> {
+  /** Who can see a List or a whole Space (`at` is 'space:<id>' or 'list:<id>'), or null when absent or older than maxAgeMs. */
+  async readMembers(at: string, now: number, maxAgeMs: number): Promise<Person[] | null> {
     const raw = await this.kv.get(MEMBERS_KEY)
-    if (!isRecord(raw) || raw.teamId !== teamId || typeof raw.fetchedAt !== 'number' || !Array.isArray(raw.members)) return null
-    if (now - raw.fetchedAt > maxAgeMs || !(raw.members as unknown[]).every(isPerson)) return null
-    return raw.members as unknown as Person[]
+    const entry = isRecord(raw) ? raw[at] : null
+    if (!isRecord(entry) || typeof entry.fetchedAt !== 'number' || !Array.isArray(entry.members)) return null
+    if (now - entry.fetchedAt > maxAgeMs || !(entry.members as unknown[]).every(isPerson)) return null
+    return entry.members as unknown as Person[]
   }
 
-  async writeMembers(teamId: string, fetchedAt: number, members: Person[]): Promise<void> {
-    await this.kv.set(MEMBERS_KEY, { teamId, fetchedAt, members } as unknown as JsonValue)
+  async writeMembers(at: string, fetchedAt: number, members: Person[]): Promise<void> {
+    const raw = await this.kv.get(MEMBERS_KEY)
+    const map: Record<string, unknown> = {}
+    for (const [key, v] of Object.entries(isRecord(raw) ? raw : {})) {
+      // Drops old entries, and the single-Workspace shape this key had before 0.6.0.
+      if (isRecord(v) && typeof v.fetchedAt === 'number' && fetchedAt - v.fetchedAt < 24 * 60 * 60_000) map[key] = v
+    }
+    map[at] = { fetchedAt, members }
+    await this.kv.set(MEMBERS_KEY, map as unknown as JsonValue)
+  }
+
+  /** Every person cached for the pickers, to name an assignee just added. */
+  async knownPeople(): Promise<Person[]> {
+    const raw = await this.kv.get(MEMBERS_KEY)
+    if (!isRecord(raw)) return []
+    return Object.values(raw).flatMap((v) => (isRecord(v) && Array.isArray(v.members) ? (v.members as unknown[]).filter(isPerson) : []))
   }
 
   private async readTagMap(): Promise<Record<string, { fetchedAt: number; tags: string[] }>> {

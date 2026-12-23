@@ -154,6 +154,28 @@ export interface TaskPatch {
   parentId?: string
 }
 
+/** What the panel last saw of a long text field it is about to overwrite. */
+export interface TextGuard {
+  updatedAt: number
+  name?: string
+  markdownDescription?: string
+}
+
+/** What ClickUp's answer to a task write confirms. The task itself is not fetched again. */
+export interface SavedTask {
+  /** ClickUp's new date_updated, or null when the answer leaves it out. */
+  updatedAt: number | null
+  /** The description as ClickUp stored it (it may normalise markdown), when the answer has it. */
+  description: string | null
+}
+
+/** A comment ClickUp accepted. */
+export interface PostedComment {
+  id: string
+  /** Epoch ms, or null when the answer leaves it out. */
+  createdAt: number | null
+}
+
 /** The fields the panel can lock after ClickUp refused a write ('forbidden'). */
 export type EditableField =
   | 'name'

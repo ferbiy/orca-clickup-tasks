@@ -3,16 +3,20 @@ import { PluginError } from '../shared/errors'
 import { parseHexColor } from '../shared/status-color'
 import type {
   Attachment,
+  Checklist,
   ChecklistItem,
   ClickUpUser,
   CommentPage,
   FolderRef,
   ListRef,
   Person,
+  PostedComment,
   Priority,
+  SavedTask,
   SpaceChildren,
   SpaceRef,
   StatusOption,
+  SubtaskRef,
   TaskComment,
   TaskDetail,
   TaskSummary,
@@ -81,11 +85,29 @@ export function parseErrorBody(text: string): ErrorBodyDto {
   return { err: strOf(json.err), ecode: strOf(json.ECODE) }
 }
 
-/** The `id` of a created object (comment, task); malformed without one. */
-export function parseCreatedId(json: unknown): string {
+/** POST comment/reply: `{id, date}`; malformed without an id. */
+export function parsePostedComment(json: unknown): PostedComment {
   const id = isRecord(json) ? idOf(json.id) : null
-  if (id === null) throw malformed('created id')
-  return id
+  if (id === null || !isRecord(json)) throw malformed('created id')
+  return { id, createdAt: numOf(json.date) }
+}
+
+/** POST task's answer as a subtask row; only the id is required, since the task exists by now. */
+export function parseCreatedSubtask(json: unknown, name: string): SubtaskRef {
+  const id = isRecord(json) ? idOf(json.id) : null
+  if (id === null || !isRecord(json)) throw malformed('created task')
+  const status = toStatusDto(json.status)
+  return {
+    id,
+    name: strOf(json.name) ?? name,
+    status: { name: status?.status ?? 'open', type: status ? statusType(status.type) : 'open', color: status?.color ?? null }
+  }
+}
+
+/** PUT /task's answer. Never throws: the write already happened. */
+export function parseSavedTask(json: unknown): SavedTask {
+  if (!isRecord(json)) return { updatedAt: null, description: null }
+  return { updatedAt: numOf(json.date_updated), description: strOf(json.markdown_description) }
 }
 
 export function parseUser(json: unknown): ClickUpUser {
@@ -101,14 +123,34 @@ export function parseMembers(json: unknown, teamId: string): PersonDto[] {
   if (!isRecord(json)) throw malformed('teams')
   for (const raw of arrayOf(json.teams)) {
     if (!isRecord(raw) || idOf(raw.id) !== teamId) continue
-    const members: PersonDto[] = []
-    for (const m of arrayOf(raw.members)) {
-      const person = isRecord(m) ? toPersonDto(m.user) : null
-      if (person !== null) members.push(person)
-    }
-    return members
+    return membersOf(raw)
   }
   return []
+}
+
+/** `members[]` as `{user}` (Workspaces, Spaces) or as plain users (Lists). */
+function membersOf(raw: Json): PersonDto[] {
+  const members: PersonDto[] = []
+  for (const m of arrayOf(raw.members)) {
+    const person = isRecord(m) ? toPersonDto(isRecord(m.user) ? m.user : m) : null
+    if (person !== null) members.push(person)
+  }
+  return members
+}
+
+/** GET /list/{id}/member: only the people the List itself is shared with. */
+export function parseListMembers(json: unknown): PersonDto[] {
+  if (!isRecord(json)) throw malformed('members')
+  return membersOf(json)
+}
+
+/** The members of a private Space out of GET /team/{id}/space; null when the Space is not private or not listed. */
+export function parsePrivateSpaceMembers(json: unknown, spaceId: string): PersonDto[] | null {
+  if (!isRecord(json)) throw malformed('spaces')
+  const space = arrayOf(json.spaces).find((raw): raw is Json => isRecord(raw) && idOf(raw.id) === spaceId)
+  if (!space || space.private !== true) return null
+  const members = membersOf(space)
+  return members.length > 0 ? members : null
 }
 
 /** Tag names out of GET /space/{id}/tag (`{tags:[{name,…}]}`). */
@@ -181,6 +223,34 @@ function toAttachmentDto(raw: unknown): AttachmentDto | null {
   }
 }
 
+function toChecklistDto(raw: unknown): ChecklistDto | null {
+  if (!isRecord(raw)) return null
+  const items: ChecklistItemDto[] = []
+  // Items carry their children nested inside `children` AND as a `parent` pointer: collect all.
+  const collect = (values: unknown[], parent: string | null): void => {
+    for (const i of values) {
+      if (!isRecord(i)) continue
+      const iid = idOf(i.id)
+      items.push({
+        id: iid,
+        name: strOf(i.name) ?? '',
+        resolved: i.resolved === true,
+        parent: idOf(i.parent) ?? parent,
+        orderindex: numOf(i.orderindex)
+      })
+      collect(arrayOf(i.children), iid)
+    }
+  }
+  collect(arrayOf(raw.items), null)
+  return { id: idOf(raw.id) ?? '', name: strOf(raw.name) ?? '', orderindex: numOf(raw.orderindex), items }
+}
+
+/** The `checklist` a checklist write answers, or null when the answer has none. */
+export function parseSavedChecklist(json: unknown): Checklist | null {
+  const dto = isRecord(json) ? toChecklistDto(json.checklist) : null
+  return dto === null || dto.id === '' ? null : mapChecklist(dto)
+}
+
 function toTaskDto(raw: unknown): TaskDto | null {
   if (!isRecord(raw)) return null
   const id = idOf(raw.id)
@@ -193,28 +263,7 @@ function toTaskDto(raw: unknown): TaskDto | null {
   const folder = isRecord(raw.folder) ? raw.folder : null
   const space = isRecord(raw.space) ? raw.space : null
 
-  const checklists: TaskDto['checklists'] = []
-  for (const c of arrayOf(raw.checklists)) {
-    if (!isRecord(c)) continue
-    const items: ChecklistItemDto[] = []
-    // Items carry their children nested inside `children` AND as a `parent` pointer: collect all.
-    const collect = (values: unknown[], parent: string | null): void => {
-      for (const i of values) {
-        if (!isRecord(i)) continue
-        const iid = idOf(i.id)
-        items.push({
-          id: iid,
-          name: strOf(i.name) ?? '',
-          resolved: i.resolved === true,
-          parent: idOf(i.parent) ?? parent,
-          orderindex: numOf(i.orderindex)
-        })
-        collect(arrayOf(i.children), iid)
-      }
-    }
-    collect(arrayOf(c.items), null)
-    checklists.push({ id: idOf(c.id) ?? '', name: strOf(c.name) ?? '', orderindex: numOf(c.orderindex), items })
-  }
+  const checklists = arrayOf(raw.checklists).map(toChecklistDto).filter((c): c is ChecklistDto => c !== null)
 
   const subtasks: TaskDto['subtasks'] = []
   for (const s of arrayOf(raw.subtasks)) {
@@ -456,6 +505,10 @@ function flattenItems(items: ChecklistItemDto[]): ChecklistItem[] {
   return out
 }
 
+function mapChecklist(dto: ChecklistDto): Checklist {
+  return { id: dto.id, name: dto.name, items: flattenItems(dto.items) }
+}
+
 export function mapTaskDetail(dto: TaskDto): TaskDetail {
   const attachments: Attachment[] = []
   for (const a of dto.attachments) {
@@ -473,7 +526,7 @@ export function mapTaskDetail(dto: TaskDto): TaskDetail {
     description: dto.markdown_description || dto.description || '',
     checklists: [...dto.checklists]
       .sort((a, b) => (a.orderindex ?? 0) - (b.orderindex ?? 0))
-      .map((c) => ({ id: c.id, name: c.name, items: flattenItems(c.items) })),
+      .map(mapChecklist),
     subtasks: dto.subtasks.map((s) => ({
       id: s.id,
       name: s.name,

@@ -1,5 +1,6 @@
 // Pure display helpers for the panel. No Orca runtime import (types only), no Node.
 import type { Tone } from 'orca'
+import { formatDateInput } from './edit'
 import type { Priority } from './model'
 
 /** urgent → danger, high → warning, normal/low/null → neutral. */
@@ -48,6 +49,14 @@ export function dueLabel(dueDate: number | null, now: number): { label: string; 
   if (dayDiff === 1) return { label: 'Due tomorrow', tone: 'danger' }
   if (dayDiff <= 6) return { label: `Due ${DAYS[due.getDay()]}`, tone: 'neutral' }
   return { label: `Due ${MONTHS[due.getMonth()]} ${due.getDate()}`, tone: 'neutral' }
+}
+
+/** A date row's value: 'Sat, Dec 26', with the year when it is not this one and the time when it has one. */
+export function dateValue(value: number): string {
+  const d = new Date(value)
+  const year = d.getFullYear() === new Date().getFullYear() ? '' : ` ${d.getFullYear()}`
+  const time = formatDateInput(value).split(' ')[1]
+  return `${DAYS[d.getDay()]}, ${MONTHS[d.getMonth()]} ${d.getDate()}${year}${time ? `, ${time}` : ''}`
 }
 
 /**

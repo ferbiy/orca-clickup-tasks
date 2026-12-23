@@ -1,7 +1,7 @@
 // Test doubles for the worker's ports. Test-only: never imported by production code.
 import type { PluginPanelEvents } from 'orca'
 import type {
-  ChecklistAction, ClickUpUser, CommentCursor, CommentInput, CommentPage, Person, SpaceChildren, SpaceRef, StatusOption, TaskComment, TaskDetail, TaskPatch, TaskSummary, Team
+  Checklist, ChecklistAction, ClickUpUser, CommentCursor, CommentInput, CommentPage, Person, SavedTask, SpaceChildren, SpaceRef, StatusOption, TaskComment, TaskDetail, TaskPatch, TaskSummary, Team
 } from '../../shared/model'
 import type { TaskTracker } from '../../tracker/tracker'
 import type { OrcaAgent, OrcaGateway, OrcaProject, OrcaWorkspace, PanelPoster, SecretStore } from '../ports'
@@ -63,6 +63,9 @@ export class FakeTracker implements TaskTracker {
   members: Person[] = [{ id: 'u1', name: 'Linh N.', initials: 'LN' }]
   spaceTags: string[] = ['backend', 'billing']
   nextSubtaskId = 'sub1'
+  saved: SavedTask = { updatedAt: 2, description: null }
+  savedChecklist: Checklist | null = null
+  membersPerList = false
   fail: Partial<Record<keyof TaskTracker, Error>> = {}
 
   private record(method: keyof TaskTracker, args: unknown[]): void {
@@ -94,18 +97,21 @@ export class FakeTracker implements TaskTracker {
   statusesByList: Record<string, StatusOption[]> = {}
   async listStatuses(listId: string) { this.record('listStatuses', [listId]); return this.statusesByList[listId] ?? this.statuses }
   async setStatus(taskId: string, status: string) { this.record('setStatus', [taskId, status]) }
-  async updateTask(taskId: string, patch: TaskPatch) { this.record('updateTask', [taskId, patch]) }
+  async updateTask(taskId: string, patch: TaskPatch) { this.record('updateTask', [taskId, patch]); return this.saved }
   async addTag(taskId: string, name: string) { this.record('addTag', [taskId, name]) }
   async removeTag(taskId: string, name: string) { this.record('removeTag', [taskId, name]) }
   async listSpaceTags(spaceId: string) { this.record('listSpaceTags', [spaceId]); return this.spaceTags }
-  async listMembers(teamId: string) { this.record('listMembers', [teamId]); return this.members }
-  async checklist(taskId: string, action: ChecklistAction) { this.record('checklist', [taskId, action]) }
+  async listMembers(teamId: string, at: { listId: string; spaceId: string | null }) {
+    this.record('listMembers', [teamId, at])
+    return { people: this.members, perList: this.membersPerList }
+  }
+  async checklist(taskId: string, action: ChecklistAction) { this.record('checklist', [taskId, action]); return this.savedChecklist }
   async createSubtask(listId: string, parentId: string, name: string) {
     this.record('createSubtask', [listId, parentId, name])
-    return this.nextSubtaskId
+    return { id: this.nextSubtaskId, name, status: { name: 'to do', type: 'open' as const, color: null } }
   }
-  async addComment(taskId: string, comment: CommentInput) { this.record('addComment', [taskId, comment]) }
-  async replyComment(commentId: string, comment: CommentInput) { this.record('replyComment', [commentId, comment]) }
+  async addComment(taskId: string, comment: CommentInput) { this.record('addComment', [taskId, comment]); return { id: 'posted', createdAt: 5 } }
+  async replyComment(commentId: string, comment: CommentInput) { this.record('replyComment', [commentId, comment]); return { id: 'posted', createdAt: 5 } }
   async editComment(commentId: string, edit: { text?: string; assigneeId?: string | null; resolved?: boolean }) {
     this.record('editComment', [commentId, edit])
   }

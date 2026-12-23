@@ -2,7 +2,7 @@
 // Seeds are what the worker reads from storage and secrets; no scenario reaches ClickUp.
 import { defineCheck } from 'orca/testing'
 import type { JsonValue } from 'orca'
-import { checkChildren, checkComments, checkDetail, checkOptions, checkPage, checkSettings, checkSpaces, checkStatuses, checkTasks } from './panel/check-fixtures'
+import { checkChildren, checkComments, checkDetail, checkMembers, checkOptions, checkPage, checkSpaceTags, checkSettings, checkSpaces, checkStatuses, checkTasks } from './panel/check-fixtures'
 
 /** Plain JSON copy: storage seeds are JsonValue, the model types have no index signature. */
 const json = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value)) as JsonValue
@@ -30,6 +30,9 @@ const connected = {
 const oauthApp = {
   secrets: { 'oauth.client': JSON.stringify({ clientId: 'CHECKCLIENT01', clientSecret: 'check-secret' }) }
 }
+
+const membersCache = { 'space:sp1': { fetchedAt: now, members: json(checkMembers) } }
+const tagsCache = { sp1: { fetchedAt: now, tags: checkSpaceTags } }
 
 export default defineCheck({
   disconnected: { results: { 'secrets.protection': { status: 'os-keyring' } } },
@@ -197,7 +200,7 @@ export default defineCheck({
     },
     storage: {
       ...connected.storage,
-      'cache.members': { teamId: 't1', fetchedAt: now, members: json([{ id: 'u1', name: 'Linh Nguyen', initials: 'LN' }, { id: 'u2', name: 'Sam Reyes', initials: 'SR' }]) }
+      'cache.members': membersCache
     },
     requests: {
       'tasks.get': { ok: true, value: json(checkDetail) },
@@ -259,13 +262,14 @@ export default defineCheck({
     ...connected,
     persisted: {
       plugin: {
+        commentsOpen: checkDetail.id,
         screen: { name: 'detail', taskId: checkDetail.id, backTo: null },
         picker: { taskId: checkDetail.id, kind: 'mention', query: '' }
       }
     },
     storage: {
       ...connected.storage,
-      'cache.members': { teamId: 't1', fetchedAt: now, members: json([{ id: 'u1', name: 'Linh Nguyen', initials: 'LN' }, { id: 'u2', name: 'Sam Reyes', initials: 'SR' }]) }
+      'cache.members': membersCache
     },
     requests: {
       'tasks.get': { ok: true, value: json(checkDetail) },
@@ -279,6 +283,7 @@ export default defineCheck({
     ...connected,
     persisted: {
       plugin: {
+        commentsOpen: checkDetail.id,
         screen: { name: 'detail', taskId: checkDetail.id, backTo: null },
         replies: { c2: { open: true, loading: false, items: json([checkComments[0]!]), error: null } }
       }
@@ -295,6 +300,7 @@ export default defineCheck({
     ...connected,
     persisted: {
       plugin: {
+        commentsOpen: checkDetail.id,
         screen: { name: 'detail', taskId: checkDetail.id, backTo: null },
         editing: { taskId: checkDetail.id, field: 'commentEdit', key: 'c2', draft: 'Can we keep v1 alive until Friday, please?', error: null }
       }
@@ -311,6 +317,7 @@ export default defineCheck({
     ...connected,
     persisted: {
       plugin: {
+        commentsOpen: checkDetail.id,
         screen: { name: 'detail', taskId: checkDetail.id, backTo: null },
         confirm: 'comment:c2'
       }
@@ -320,6 +327,37 @@ export default defineCheck({
       'tasks.statuses': { ok: true, value: json(checkStatuses) },
       'start.options': { ok: true, value: json(checkOptions) },
       'tasks.comments': { ok: true, value: { comments: json(checkComments), next: null } }
+    } as never
+  },
+  // 0.6.0: the due date picker on the month of the date.
+  detailDatePicker: {
+    ...connected,
+    persisted: {
+      plugin: {
+        screen: { name: 'detail', taskId: checkDetail.id, backTo: null },
+        editing: { taskId: checkDetail.id, field: 'dueDate', draft: '', error: null }
+      }
+    },
+    requests: {
+      'tasks.get': { ok: true, value: json(checkDetail) },
+      'tasks.statuses': { ok: true, value: json(checkStatuses) },
+      'start.options': { ok: true, value: json(checkOptions) }
+    } as never
+  },
+  // 0.6.0: the tag picker over the Space's cached tags.
+  detailTagPicker: {
+    ...connected,
+    persisted: {
+      plugin: {
+        screen: { name: 'detail', taskId: checkDetail.id, backTo: null },
+        editing: { taskId: checkDetail.id, field: 'tags', draft: '', error: null }
+      }
+    },
+    storage: { ...connected.storage, 'cache.spaceTags': tagsCache },
+    requests: {
+      'tasks.get': { ok: true, value: json(checkDetail) },
+      'tasks.statuses': { ok: true, value: json(checkStatuses) },
+      'start.options': { ok: true, value: json(checkOptions) }
     } as never
   },
   // A clicked link's task that ClickUp does not show this account.
@@ -332,7 +370,7 @@ export default defineCheck({
   },
   richDetail: {
     ...connected,
-    persisted: { plugin: { screen: { name: 'detail', taskId: checkDetail.id, backTo: null } } },
+    persisted: { plugin: { commentsOpen: checkDetail.id, screen: { name: 'detail', taskId: checkDetail.id, backTo: null } } },
     requests: {
       'tasks.get': { ok: true, value: json(checkDetail) },
       'tasks.statuses': { ok: true, value: json(checkStatuses) },

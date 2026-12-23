@@ -4,11 +4,13 @@ import { plugin, read, set, shell, update, type PluginRequests } from 'orca'
 import { fromErrorShape, type ErrorCode, messageOf, PluginError, toErrorShape } from '../shared/errors'
 import type { Result } from '../shared/errors'
 import { doneCommentTemplate } from '../shared/display'
+import { applyTaskPatch } from '../shared/edit'
 import type { TaskLink, TaskSummary } from '../shared/model'
 import { EMPTY_FILTER, normalizeFilter, normalizePresets, type TaskFilter, type TaskPreset } from '../shared/task-filter'
 import { isCustomTaskId, parseTaskUrl } from '../shared/task-url'
 import * as s from './state'
 import { loadSettings, settingsSaving, settingsState } from './settings'
+import { resumePickers } from './edit'
 import { loadSendState } from './send'
 
 type Name = keyof PluginRequests
@@ -276,10 +278,12 @@ export async function openTask(taskId: string, backTo: string | null = null, tea
   set(s.notice, null)
   set(s.detail, { taskId, task: null, options: null, statuses: null, error: null })
   set(s.replies, {})
+  set(s.fieldErrors, {})
+  set(s.pickerError, null)
+  set(s.commentError, null)
   set(s.descriptionExpanded, false)
   if (read(s.editing)?.taskId !== taskId) set(s.editing, null)
   if (read(s.picker)?.taskId !== taskId) set(s.picker, null)
-  set(s.spaceTags, null)
   if (isCustomTaskId(taskId)) {
     // Every other request needs ClickUp's own id.
     try {
@@ -290,12 +294,18 @@ export async function openTask(taskId: string, backTo: string | null = null, tea
     }
     return
   }
-  void loadComments(taskId, false)
+  // The section left open on this task (a restarted panel); otherwise comments load when it opens.
+  if (read(s.commentsOpen) === taskId) void loadComments(taskId, false)
+  else {
+    set(s.commentsOpen, null)
+    set(s.comments, null)
+  }
   try {
     const [task, options] = await Promise.all([call('tasks.get', { taskId }), call('start.options', { taskId })])
     const statuses = await call('tasks.statuses', { listId: task.list.id })
     if (!isOpen(taskId)) return
     set(s.detail, { taskId, task, options, statuses, error: null })
+    resumePickers(taskId)
     const project = options.projects.find((p) => p.id === options.suggestedProjectId) ?? options.projects[0]
     set(s.startForm, {
       projectKey: project ? s.projectKey(project) : '',
@@ -327,6 +337,12 @@ export function isOpen(taskId: string): boolean {
   return screen.name === 'detail' && screen.taskId === taskId
 }
 
+/** Opens or closes the comments section; the first open loads the newest comments. */
+export function toggleComments(taskId: string, open: boolean): void {
+  set(s.commentsOpen, open ? taskId : null)
+  if (open && read(s.comments)?.taskId !== taskId) void loadComments(taskId, false)
+}
+
 /** The newest comments of a task, or the next older page. Answers for a task no longer open are dropped. */
 export async function loadComments(taskId: string, older: boolean): Promise<void> {
   const before = older ? read(s.comments)?.next ?? undefined : undefined
@@ -339,7 +355,16 @@ export async function loadComments(taskId: string, older: boolean): Promise<void
     const page = await call('tasks.comments', { taskId, ...(before ? { before } : {}) })
     if (!isOpen(taskId) || read(s.comments)?.taskId !== taskId) return
     update(s.comments, (c) =>
-      c ? { ...c, comments: older ? [...c.comments, ...page.comments] : page.comments, next: page.next, loading: false, error: null } : c
+      c
+        ? {
+            ...c,
+            // A comment still being sent is not in the page yet.
+            comments: older ? [...c.comments, ...page.comments] : [...c.comments.filter((x) => x.id.startsWith('new:')), ...page.comments],
+            next: page.next,
+            loading: false,
+            error: null
+          }
+        : c
     )
   } catch (error) {
     if (!isOpen(taskId) || read(s.comments)?.taskId !== taskId) return
@@ -366,7 +391,12 @@ export async function toggleReplies(commentId: string): Promise<void> {
   try {
     const items = await call('tasks.replies', { commentId })
     if (!taskId || !isOpen(taskId)) return
-    update(s.replies, (all) => (all[commentId] ? { ...all, [commentId]: { ...all[commentId]!, loading: false, items, error: null } } : all))
+    update(s.replies, (all) => {
+      const thread = all[commentId]
+      if (!thread) return all
+      const unsent = (thread.items ?? []).filter((r) => r.id.startsWith('new:'))
+      return { ...all, [commentId]: { ...thread, loading: false, items: [...items, ...unsent], error: null } }
+    })
   } catch (error) {
     if (!taskId || !isOpen(taskId)) return
     update(s.replies, (all) =>
@@ -402,7 +432,9 @@ export async function reloadTask(): Promise<void> {
   const openThreads = Object.entries(read(s.replies)).filter(([, r]) => r.open).map(([id]) => id)
   set(s.detailRefreshing, true)
   set(s.notice, null)
-  void loadComments(taskId, false)
+  set(s.fieldErrors, {})
+  if (read(s.commentsOpen) === taskId) void loadComments(taskId, false)
+  else set(s.comments, null)
   try {
     const task = await call('tasks.get', { taskId })
     const statuses = await call('tasks.statuses', { listId: task.list.id })
@@ -514,10 +546,17 @@ export async function submitUpdate(): Promise<void> {
   )
   if (!done) return
   set(s.notice, { tone: 'success', text: 'Task updated in ClickUp.' })
-  const screen = read(s.screen)
-  await openTask(d.task.id, screen.name === 'detail' ? screen.backTo : null)
-  const fresh = read(s.detail)?.task
-  if (fresh && fresh.id === d.task.id) patchRows(fresh)
+  const taskId = d.task.id
+  if (!isOpen(taskId)) return
+  if (statusChanged) {
+    const known = { statuses: d.statuses ?? [], people: [] }
+    update(s.detail, (x) => (x?.task && x.taskId === taskId ? { ...x, task: applyTaskPatch(x.task, { status: form.status }, known) } : x))
+    const task = read(s.detail)?.task
+    if (task) patchRows(task)
+  }
+  patchUpdateForm({ comment: '' })
+  if (read(s.commentsOpen) === taskId) void loadComments(taskId, false)
+  else set(s.comments, null)
 }
 
 /** Keeps the loaded My tasks and Browse rows in step with a task just fetched. */

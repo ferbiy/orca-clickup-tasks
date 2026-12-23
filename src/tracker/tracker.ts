@@ -2,15 +2,19 @@
 // (src/clickup/); services depend on this interface, never on ClickUp DTOs or fetch.
 // Worker-only. Every method throws PluginError (src/shared/errors.ts) on failure.
 import type {
+  Checklist,
   ChecklistAction,
   ClickUpUser,
   CommentCursor,
   CommentInput,
   CommentPage,
   Person,
+  PostedComment,
+  SavedTask,
   SpaceChildren,
   SpaceRef,
   StatusOption,
+  SubtaskRef,
   TaskComment,
   TaskDetail,
   TaskPatch,
@@ -60,21 +64,25 @@ export interface TaskTracker {
   setStatus(taskId: string, status: string): Promise<void>
 
   /** Writes the given fields of a task (PUT /task/{id}); only the patch's keys are sent. */
-  updateTask(taskId: string, patch: TaskPatch): Promise<void>
+  updateTask(taskId: string, patch: TaskPatch): Promise<SavedTask>
   /** Adds a tag to the task, creating the Space tag when it does not exist. */
   addTag(taskId: string, name: string): Promise<void>
   removeTag(taskId: string, name: string): Promise<void>
   /** Tag names of a Space, sorted. */
   listSpaceTags(spaceId: string): Promise<string[]>
-  /** Members of a Workspace (team). */
-  listMembers(teamId: string): Promise<Person[]>
-  /** One checklist write on the task. */
-  checklist(taskId: string, action: ChecklistAction): Promise<void>
-  /** Creates a subtask of `parentId` in `listId`; answers the new task's id. */
-  createSubtask(listId: string, parentId: string, name: string): Promise<string>
+  /**
+   * Who can see a List. `perList` is false when the answer holds for the whole Space. ClickUp tells
+   * members only for private Spaces: those answer the Space's members plus the people the List is
+   * shared with; any other Space answers the Workspace's members.
+   */
+  listMembers(teamId: string, at: { listId: string; spaceId: string | null }): Promise<{ people: Person[]; perList: boolean }>
+  /** One checklist write on the task; answers the checklist as saved, or null (deletes). */
+  checklist(taskId: string, action: ChecklistAction): Promise<Checklist | null>
+  /** Creates a subtask of `parentId` in `listId`. */
+  createSubtask(listId: string, parentId: string, name: string): Promise<SubtaskRef>
 
-  addComment(taskId: string, comment: CommentInput): Promise<void>
-  replyComment(commentId: string, comment: CommentInput): Promise<void>
+  addComment(taskId: string, comment: CommentInput): Promise<PostedComment>
+  replyComment(commentId: string, comment: CommentInput): Promise<PostedComment>
   editComment(
     commentId: string,
     edit: { text?: string; assigneeId?: string | null; resolved?: boolean }

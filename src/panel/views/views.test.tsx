@@ -80,6 +80,9 @@ function requests(extra: Record<string, unknown> = {}) {
   } as never
 }
 
+/** Lets the panel draw what it changed before a request is answered. */
+const drawn = () => new Promise<void>((resolve) => setTimeout(resolve, 10))
+
 const callsOf = (host: { calls: readonly { method: string; params: unknown }[] }, name: string) =>
   host.calls.filter((c) => c.method === 'plugin.request' && JSON.stringify(c.params).includes(`"${name}"`))
 
@@ -509,7 +512,7 @@ describe('panel views', () => {
     assert.ok(JSON.stringify(opened()[0]).includes('https://t1.clickup.com/a1'))
   })
 
-  test('detail: comments load beside the task; subtask back returns to the parent', async () => {
+  test('detail: a subtask opens and back returns to the parent', async () => {
     const parent: TaskDetail = { ...detail, subtasks: [{ id: 'st1', name: 'Child task', status: { name: 'to do', type: 'open' } }] }
     const child: TaskDetail = { ...detail, id: 'st1', name: 'Child task', parentId: detail.id }
     const host = mockHost({
@@ -521,7 +524,7 @@ describe('panel views', () => {
     const view = await mount(panel, { host })
     await view.press({ type: 'ListItem', label: 'Migrate billing webhooks to v2' } as never)
     let text = JSON.stringify(view.tree())
-    assert.ok(text.includes('Comments · 3') && text.includes('← My Tasks') && text.includes('Assignees'))
+    assert.ok(text.includes('← My Tasks') && text.includes('Assignees'))
     await view.press({ label: 'Open Child task' } as never)
     text = JSON.stringify(view.tree())
     assert.ok(text.includes('← Parent task'))
@@ -619,11 +622,10 @@ describe('task editing (8a)', () => {
     await view.press({ type: 'ListItem', label: 'Migrate billing webhooks to v2' } as never)
   }
 
-  test('title edit sends tasks.patch with expectedUpdatedAt and swaps in the answer', async () => {
-    const renamed = { ...detail, name: 'Renamed from the panel', updatedAt: 77 }
+  test('title edit sends tasks.patch with what it saw and shows the new name', async () => {
     const host = mockHost({
       requests: requests({
-        'tasks.patch': (input: { patch: { name: string } }) => ok({ ...renamed, name: input.patch.name }),
+        'tasks.patch': ok({ updatedAt: 77, description: null }),
         'tasks.comments': ok({ comments: [], next: null })
       })
     })
@@ -634,7 +636,7 @@ describe('task editing (8a)', () => {
     await view.press({ text: 'Save' } as never)
     const patch = JSON.stringify(callsOf(host, 'tasks.patch')[0])
     assert.ok(patch.includes('"name":"Renamed from the panel"'), patch)
-    assert.ok(patch.includes('"expectedUpdatedAt"'), patch)
+    assert.ok(patch.includes('"guard":{"updatedAt":1,"name":"Migrate billing webhooks to v2"}'), patch)
     assert.ok(JSON.stringify(view.tree()).includes('Renamed from the panel'))
     assert.deepEqual([...view.errors], [])
   })
@@ -648,8 +650,7 @@ describe('task editing (8a)', () => {
     assert.ok(view.summary().join('\n').includes(detail.name))
     assert.equal(callsOf(host, 'tasks.get').length, 2)
     assert.ok(JSON.stringify(callsOf(host, 'tasks.get')[0]).includes('"taskId":"DEV-42","teamId":"9012"'))
-    assert.ok(JSON.stringify(callsOf(host, 'tasks.comments')).includes(detail.id))
-    assert.ok(!JSON.stringify(callsOf(host, 'tasks.comments')).includes('DEV-42'))
+    assert.ok(JSON.stringify(callsOf(host, 'start.options')).includes(detail.id))
     assert.deepEqual([...view.errors], [])
   })
 
@@ -729,24 +730,97 @@ describe('task editing (8a)', () => {
     assert.deepEqual([...view.errors], [])
   })
 
-  test('the assignee picker lists members and toggling sends an add/remove patch', async () => {
+  const refused = { ok: false, error: { code: 'clickup_unavailable', message: 'x' } }
+  /** Opens the task over a host where `name` answers `answer`, and records what showed while it was asked. */
+  const editing = async (name: string, answer: unknown, extra: Record<string, unknown> = {}) => {
+    const shown: string[] = []
+    let look = () => ''
     const host = mockHost({
       requests: requests({
-        'workspace.members': ok([{ id: 'u2', name: 'Sam Reyes', initials: 'SR' }, { id: 'u3', name: 'Bo Li', initials: 'BL' }]),
-        'tasks.patch': (input: { patch: { assignees?: { add: string[] } } }) =>
-          ok({ ...detail, assignees: input.patch.assignees ? [{ id: 'u2', name: 'Sam Reyes', initials: 'SR' }] : [] }),
-        'tasks.comments': ok({ comments: [], next: null })
+        'tasks.comments': ok({ comments: [], next: null }),
+        [name]: async () => {
+          await drawn()
+          shown.push(look())
+          return answer
+        },
+        ...extra
       })
     })
     const view = await mount(panel, { host })
+    look = () => JSON.stringify(view.tree())
     await openDetail(view)
-    await view.press({ text: 'Add' } as never)
-    let text = JSON.stringify(view.tree())
-    assert.ok(text.includes('Sam Reyes') && text.includes('Bo Li'), text)
-    await view.press({ type: 'ListItem', label: 'Sam Reyes' } as never)
-    const patch = JSON.stringify(callsOf(host, 'tasks.patch')[0])
-    assert.ok(patch.includes('"assignees"') && patch.includes('"u2"'), patch)
-    assert.deepEqual([...view.errors], [])
+    const inputs = () => callsOf(host, name).map((c) => (c.params as { input: unknown }).input)
+    return { host, view, shown, inputs, text: look }
+  }
+  const reads = (host: Parameters<typeof callsOf>[0]) => callsOf(host, 'tasks.get').length
+  const tagged = { 'tasks.get': ok({ ...detail, tags: ['billing', 'backend'] }), 'tasks.spaceTags': ok(['api', 'backend', 'billing', 'bug']) }
+
+  test('removing a tag hides it at once, sends one call and does not read the task again', async () => {
+    const t = await editing('tasks.tag', ok({ ok: true }), tagged)
+    await t.view.press({ label: 'Remove billing' } as never)
+    assert.deepEqual(t.inputs(), [{ taskId: detail.id, name: 'billing', action: 'remove' }])
+    assert.ok(!t.shown[0]!.includes('Remove billing') && t.shown[0]!.includes('Remove backend'), 'gone before ClickUp answers')
+    assert.ok(!t.text().includes('Remove billing'))
+    assert.equal(reads(t.host), 1)
+    assert.equal(callsOf(t.host, 'tasks.spaceTags').length, 0, 'Space tags load only for the picker')
+  })
+
+  test('a refused tag removal puts the tag back in its place and says why beside it', async () => {
+    const t = await editing('tasks.tag', refused, tagged)
+    await t.view.press({ label: 'Remove billing' } as never)
+    const text = t.text()
+    assert.ok(text.indexOf('Remove billing') > 0 && text.indexOf('Remove billing') < text.indexOf('Remove backend'), text)
+    assert.ok(text.includes('Not saved. Could not reach ClickUp'))
+  })
+
+  test('the tag picker offers the Space tags not on the task; Enter takes a match and never creates', async () => {
+    const t = await editing('tasks.tag', ok({ ok: true }), tagged)
+    await t.view.press({ text: 'Add tag' } as never)
+    assert.ok(t.view.find({ type: 'ListItem', label: 'api' } as never) && !t.view.find({ type: 'ListItem', label: 'backend' } as never))
+    await t.view.type({ label: 'Search tags' } as never, 'zzz', { submit: true })
+    assert.deepEqual(t.inputs(), [])
+    await t.view.type({ label: 'Search tags' } as never, 'bu', { replace: true, submit: true })
+    await t.view.press({ type: 'ListItem', label: 'api' } as never)
+    assert.deepEqual(t.inputs(), [{ taskId: detail.id, name: 'bug', action: 'add' }, { taskId: detail.id, name: 'api', action: 'add' }])
+    assert.ok(t.text().includes('Remove bug') && t.text().includes('Remove api'))
+    assert.equal(callsOf(t.host, 'tasks.spaceTags').length, 1)
+    assert.equal(reads(t.host), 1)
+  })
+
+  test('assignees: members load with the picker, a pick shows at once, a refusal takes only that person off', async () => {
+    const sam = { id: 'u2', name: 'Sam Reyes', initials: 'SR' }
+    const extra = {
+      'tasks.get': ok({ ...detail, assignees: [{ id: 'u1', name: 'Linh', initials: 'L' }] }),
+      'tasks.members': ok([sam, { id: 'u3', name: 'Bo Li', initials: 'BL' }])
+    }
+    const t = await editing('tasks.patch', refused, extra)
+    assert.equal(callsOf(t.host, 'tasks.members').length, 0)
+    await t.view.press({ text: 'Add' } as never)
+    assert.deepEqual((callsOf(t.host, 'tasks.members')[0]!.params as { input: unknown }).input, { listId: 'L-api', spaceId: 's1', refresh: false })
+    await t.view.type({ label: 'Search members' } as never, 'sam')
+    assert.ok(!t.text().includes('Bo Li'))
+    await t.view.press({ type: 'ListItem', label: 'Sam Reyes' } as never)
+    assert.deepEqual(t.inputs(), [{ taskId: detail.id, patch: { assignees: { add: ['u2'], remove: [] } } }])
+    assert.ok(t.shown[0]!.includes('Remove Sam Reyes'))
+    assert.ok(!t.text().includes('Remove Sam Reyes') && t.text().includes('Remove Linh') && t.text().includes('Not saved.'))
+  })
+
+  test('priority and due date: one press each; a refusal restores the old value', async () => {
+    const due = new Date(2026, 6, 8, 14, 30).getTime()
+    const t = await editing('tasks.patch', refused, { 'tasks.get': ok({ ...detail, dueDate: due }) })
+    await t.view.select({ label: 'Priority' } as never, 'urgent')
+    assert.equal(t.view.valueOf({ label: 'Priority' } as never), 'high')
+    await t.view.press({ text: /^Wed, Jul 8/ } as never)
+    await t.view.press({ text: '20' } as never)
+    await t.view.press({ label: 'Clear due date' } as never)
+    assert.deepEqual(t.inputs().map((i) => (i as { patch: unknown }).patch), [
+      { priority: 'urgent' },
+      { dueDate: { at: new Date(2026, 6, 20, 14, 30).getTime(), hasTime: true } },
+      { dueDate: null }
+    ])
+    assert.ok(t.shown[1]!.includes('Mon, Jul 20') && !t.shown[2]!.includes('Jul 8'))
+    assert.ok(t.text().includes('Wed, Jul 8'))
+    assert.equal(reads(t.host), 1)
   })
 
   test('description Edit opens the Write tab and Preview renders the markdown', async () => {
@@ -772,9 +846,8 @@ describe('task editing (8a)', () => {
     })
     const view = await mount(panel, { host })
     await openDetail(view)
-    await view.press({ label: 'Edit Due' } as never)
-    await view.type({ label: 'Due' } as never, 'friday', { replace: true })
-    await view.press({ text: 'Save' } as never)
+    await view.press({ type: 'Button', text: 'None' } as never)
+    await view.type({ label: 'Due' } as never, 'friday', { replace: true, submit: true })
     const text = JSON.stringify(view.tree())
     assert.ok(text.includes('Try 2026-08-01'), text)
     assert.equal(callsOf(host, 'tasks.patch').length, 0)
@@ -796,21 +869,21 @@ describe('task editing (8b)', () => {
   }
   const own: TaskDetail['checklists'] = []
 
-  test('a status Select change sends a plain write; name sends expectedUpdatedAt', async () => {
+  test('a status Select change sends a plain write; name sends what it saw', async () => {
     const host = mockHost({
-      requests: requests({ 'tasks.patch': (input: { patch: { status?: string } }) => ok({ ...detail, status: { name: input.patch.status ?? 'to do', type: 'open' } }), 'tasks.comments': ok({ comments: [], next: null }) })
+      requests: requests({ 'tasks.patch': ok({ updatedAt: 77, description: null }), 'tasks.comments': ok({ comments: [], next: null }) })
     })
     const view = await mount(panel, { host })
     await openDetail(view)
     await view.select({ label: 'Status' } as never, 'in progress')
     let patch = JSON.stringify(callsOf(host, 'tasks.patch')[0])
     assert.ok(patch.includes('"status":"in progress"'), patch)
-    assert.ok(!patch.includes('expectedUpdatedAt'), 'no expectedUpdatedAt on a status write: ' + patch)
+    assert.ok(!patch.includes('guard'), 'no guard on a status write: ' + patch)
     await view.press({ label: 'Edit name' } as never)
     await view.type({ label: 'Name' } as never, 'x', { replace: true })
     await view.press({ text: 'Save' } as never)
     patch = JSON.stringify(callsOf(host, 'tasks.patch')[1])
-    assert.ok(patch.includes('expectedUpdatedAt'), patch)
+    assert.ok(patch.includes('guard'), patch)
     assert.deepEqual([...view.errors], [])
   })
 
@@ -818,7 +891,11 @@ describe('task editing (8b)', () => {
     const host = mockHost({
       requests: requests({
         'tasks.get': ok(withChecklists),
-        'tasks.checklist': () => ok(withChecklists),
+        'tasks.checklist': ({ action }: { action: { kind: string } }) => {
+          const saved = withChecklists.checklists[0]!
+          if (action.kind === 'delete') return ok(null)
+          return ok(action.kind === 'addItem' ? { ...saved, items: [...saved.items, { id: 'i3', name: 'three', resolved: false }] } : saved)
+        },
         'tasks.comments': ok({ comments: [], next: null })
       })
     })
@@ -840,15 +917,16 @@ describe('task editing (8b)', () => {
     await view.press({ text: 'Sure?' } as never)
     call = JSON.stringify(callsOf(host, 'tasks.checklist')[2])
     assert.ok(call.includes('"delete"') && call.includes('"cl1"'), call)
+    assert.equal(callsOf(host, 'tasks.get').length, 1, 'the task is not read again')
     assert.deepEqual([...view.errors], [])
   })
 
-  test('subtask toggle patches the SUBTASK with answerTaskId of the parent', async () => {
+  test('subtask toggle patches the SUBTASK', async () => {
     const host = mockHost({
       requests: requests({
         'tasks.get': ok(withSubtasks),
         'tasks.statuses': ok([...statuses, { name: 'shipped', type: 'done', order: 3 }]),
-        'tasks.patch': () => ok(withSubtasks),
+        'tasks.patch': ok({ updatedAt: 77, description: null }),
         'tasks.comments': ok({ comments: [], next: null })
       })
     })
@@ -857,17 +935,15 @@ describe('task editing (8b)', () => {
     await view.toggle({ type: 'Checkbox', label: /Child task/ } as never)
     const patch = JSON.stringify(callsOf(host, 'tasks.patch')[0])
     assert.ok(patch.includes('"taskId":"st1"'), patch)
-    assert.ok(patch.includes('"answerTaskId"'), patch)
     assert.ok(patch.includes('"status":"shipped"'), patch)
     assert.deepEqual([...view.errors], [])
   })
 
-  test('add subtask sends tasks.createSubtask and swaps in the answer', async () => {
-    const withNew: TaskDetail = { ...withSubtasks, subtasks: [...withSubtasks.subtasks, { id: 'st2', name: 'a child', status: { name: 'to do', type: 'open' } }] }
+  test('add subtask sends tasks.createSubtask and takes its id', async () => {
     const host = mockHost({
       requests: requests({
         'tasks.get': ok(withSubtasks),
-        'tasks.createSubtask': () => ok(withNew),
+        'tasks.createSubtask': ok({ id: 'st2', name: 'a child', status: { name: 'to do', type: 'open' } }),
         'tasks.comments': ok({ comments: [], next: null })
       })
     })
@@ -876,7 +952,9 @@ describe('task editing (8b)', () => {
     await view.press({ text: 'Add subtask' } as never)
     await view.type({ label: 'New subtask' } as never, 'a child', { submit: true })
     const call = JSON.stringify(callsOf(host, 'tasks.createSubtask')[0])
-    assert.ok(call.includes('"name":"a child"'), call)
+    assert.ok(call.includes('"name":"a child"') && call.includes('"listId":"L-api"'), call)
+    await view.press({ label: 'Open a child' } as never)
+    assert.ok(JSON.stringify(callsOf(host, 'tasks.get').at(-1)).includes('"st2"'), 'the row has its ClickUp id')
     assert.deepEqual([...view.errors], [])
   })
 
@@ -888,8 +966,8 @@ describe('task editing (8b)', () => {
   test('comment composer sends mentions; a deleted @Name drops the mention', async () => {
     const host = mockHost({
       requests: requests({
-        'workspace.members': ok([{ id: 'u2', name: 'Sam Reyes', initials: 'SR' }]),
-        'comments.create': ok({}),
+        'tasks.members': ok([{ id: 'u2', name: 'Sam Reyes', initials: 'SR' }]),
+        'comments.create': ok({ id: 'c9', createdAt: 9 }),
         'tasks.comments': ok({ comments: [], next: null })
       })
     })
@@ -921,7 +999,7 @@ describe('task editing (8b)', () => {
       requests: requests({
         'tasks.comments': ok({ comments: [mine, theirs], next: null }),
         'tasks.replies': ok([]),
-        'comments.reply': ok({}),
+        'comments.reply': ok({ id: 'r9', createdAt: 9 }),
         'comments.edit': ok({})
       })
     })
@@ -936,15 +1014,77 @@ describe('task editing (8b)', () => {
     assert.ok(deletes.length === 2, 'Delete = checklist + own comment only: ' + deletes.length)
     // Resolve on the assigned comment sends the assignee.
     await view.press({ text: 'Resolve' } as never)
-        const edit = JSON.stringify(callsOf(host, 'comments.edit')[0])
+    const edit = JSON.stringify(callsOf(host, 'comments.edit')[0])
     assert.ok(edit.includes('"resolved":true') && edit.includes('"assigneeId":"u1"'), edit)
-    // Reply on own comment opens the thread; type + send.
+    // The oldest comment comes first: Reply opens its thread; type + send.
     await view.press({ text: 'Reply' } as never)
     await view.type({ label: 'Write a reply' } as never, 'a reply')
     await view.press({ text: 'Send reply' } as never)
     const reply = JSON.stringify(callsOf(host, 'comments.reply')[0])
-    assert.ok(reply.includes('"commentId":"c1"'), reply)
+    assert.ok(reply.includes('"commentId":"c2"'), reply)
     assert.deepEqual([...view.errors], [])
+  })
+
+  test('comments load only when the section opens, newest last; Load older goes on top', async () => {
+    const host = mockHost({
+      requests: requests({
+        'tasks.comments': (input: { before?: unknown }) =>
+          ok(input.before ? { comments: [comment('c1', 'u9', 'oldest')], next: null } : { comments: [comment('c3', 'u9', 'newest'), comment('c2', 'u9', 'middle')], next: { start: 2, startId: 'c2' } })
+      })
+    })
+    const view = await mount(panel, { host })
+    await openDetail(view)
+    assert.equal(callsOf(host, 'tasks.comments').length, 0)
+    await view.toggle({ type: 'Collapsible', label: /^Comments/ } as never)
+    await view.press({ text: 'Load older' } as never)
+    const text = JSON.stringify(view.tree())
+    const at = ['oldest', 'middle', 'newest', 'Write a comment'].map((x) => text.indexOf(x))
+    assert.deepEqual(at, [...at].sort((a, b) => a - b))
+    assert.ok(at[0]! > 0 && text.includes('Comments · 3') && !text.includes('Load older'))
+    assert.deepEqual((callsOf(host, 'tasks.comments')[1]!.params as { input: unknown }).input, { taskId: detail.id, before: { start: 2, startId: 'c2' } })
+  })
+
+  test('a comment shows while it is sent, keeps its ClickUp id, and nothing is fetched again', async () => {
+    let during = ''
+    let look = () => ''
+    const host = mockHost({
+      requests: requests({
+        'tasks.comments': ok({ comments: [comment('c1', 'u9', 'first')], next: null }),
+        'comments.create': async () => {
+          await drawn()
+          during = look()
+          return ok({ id: 'c9', createdAt: Date.now() })
+        }
+      })
+    })
+    const view = await mount(panel, { host })
+    look = () => JSON.stringify(view.tree())
+    await openDetail(view)
+    await view.toggle({ type: 'Collapsible', label: /^Comments/ } as never)
+    await view.type({ label: 'Write a comment' } as never, 'on it')
+    await view.press({ text: 'Send' } as never)
+    assert.deepEqual(callsOf(host, 'comments.create').map((c) => (c.params as { input: unknown }).input), [{ taskId: detail.id, comment: { text: 'on it', mentions: [] } }])
+    assert.ok(during.includes('Markdown') && during.includes('on it') && during.includes('Sending…'), during)
+    assert.ok(!look().includes('Sending…') && view.valueOf({ label: 'Write a comment' } as never) === '')
+    assert.equal(callsOf(host, 'tasks.comments').length, 1)
+    assert.equal(callsOf(host, 'tasks.get').length, 1)
+  })
+
+  test('a comment that was not sent leaves the list and goes back into the box with the reason', async () => {
+    const host = mockHost({
+      requests: requests({
+        'tasks.comments': ok({ comments: [], next: null }),
+        'comments.create': { ok: false, error: { code: 'rate_limited', message: 'x' } }
+      })
+    })
+    const view = await mount(panel, { host })
+    await openDetail(view)
+    await view.toggle({ type: 'Collapsible', label: /^Comments/ } as never)
+    await view.type({ label: 'Write a comment' } as never, 'on it')
+    await view.press({ text: 'Send' } as never)
+    const text = JSON.stringify(view.tree())
+    assert.equal(view.valueOf({ label: 'Write a comment' } as never), 'on it')
+    assert.ok(text.includes('No comments yet.') && text.includes('Not saved. ClickUp is rate limiting'))
   })
 
   test('a forbidden comment write locks the section', async () => {

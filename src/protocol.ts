@@ -5,6 +5,7 @@
 import type { Result } from './shared/errors'
 import type {
   AuthState,
+  Checklist,
   ChecklistAction,
   CommentCursor,
   CommentInput,
@@ -13,6 +14,8 @@ import type {
   ListTasksPage,
   Person,
   PluginSettings,
+  PostedComment,
+  SavedTask,
   Scope,
   SettingsState,
   SpaceChildren,
@@ -22,11 +25,13 @@ import type {
   StatusOption,
   StatusOverride,
   StatusTransition,
+  SubtaskRef,
   TaskComment,
   TaskDetail,
   TaskLink,
   TaskListResult,
   TaskPatch,
+  TextGuard,
   UpdateTaskRequest
 } from './shared/model'
 import type { ChatChoices, ChatTarget, SendResult, SendState, SendTemplate } from './shared/send-template'
@@ -76,30 +81,26 @@ declare module 'orca' {
     'tasks.update': { input: UpdateTaskRequest; output: Result<{ ok: true }> }
 
     /**
-     * Writes the given fields to the task, then answers its fresh TaskDetail (`answerTaskId`
-     * answers that task's detail instead, e.g. the parent after a subtask write). With
-     * `expectedUpdatedAt` the worker re-fetches first and writes nothing when it differs
-     * ('conflict').
+     * Writes the given fields to the task and answers what ClickUp confirmed; the task is not fetched
+     * again. With `guard` (name and description edits) the worker first checks that the text is still
+     * what the panel saw, and writes nothing when it is not ('conflict').
      */
-    'tasks.patch': {
-      input: { taskId: string; patch: TaskPatch; expectedUpdatedAt?: number; answerTaskId?: string }
-      output: Result<TaskDetail>
-    }
-    /** Adds or removes one tag on the task ("add" creates a missing Space tag). Fresh detail. */
-    'tasks.tag': { input: { taskId: string; name: string; action: 'add' | 'remove' }; output: Result<TaskDetail> }
-    /** One checklist write (create/rename/delete/item). Fresh detail. */
-    'tasks.checklist': { input: { taskId: string; action: ChecklistAction }; output: Result<TaskDetail> }
-    /** Creates a subtask under this task. Fresh detail of the parent. */
-    'tasks.createSubtask': { input: { taskId: string; name: string }; output: Result<TaskDetail> }
-    /** Members of the selected Workspace (cached 1 h). */
-    'workspace.members': { input: { refresh?: boolean }; output: Result<Person[]> }
+    'tasks.patch': { input: { taskId: string; patch: TaskPatch; guard?: TextGuard }; output: Result<SavedTask> }
+    /** Adds or removes one tag on the task ("add" creates a missing Space tag). */
+    'tasks.tag': { input: { taskId: string; name: string; action: 'add' | 'remove' }; output: Result<{ ok: true }> }
+    /** One checklist write (create/rename/delete/item). The checklist as saved; null after a delete. */
+    'tasks.checklist': { input: { taskId: string; action: ChecklistAction }; output: Result<Checklist | null> }
+    /** Creates a subtask under this task, in its List. */
+    'tasks.createSubtask': { input: { taskId: string; listId: string; name: string }; output: Result<SubtaskRef> }
+    /** Who can see the task's List (cached 1 h per Space, or per List in a private Space). */
+    'tasks.members': { input: { listId: string; spaceId: string | null; refresh?: boolean }; output: Result<Person[]> }
     /** Tag names of a Space (cached 1 h, sorted). */
     'tasks.spaceTags': { input: { spaceId: string; refresh?: boolean }; output: Result<string[]> }
 
     /** Posts a comment on the task (mentions included as rich parts). */
-    'comments.create': { input: { taskId: string; comment: CommentInput }; output: Result<{ ok: true }> }
+    'comments.create': { input: { taskId: string; comment: CommentInput }; output: Result<PostedComment> }
     /** Posts a reply under a comment. */
-    'comments.reply': { input: { commentId: string; comment: CommentInput }; output: Result<{ ok: true }> }
+    'comments.reply': { input: { commentId: string; comment: CommentInput }; output: Result<PostedComment> }
     /** Edits a comment's text, assignee or resolved flag. */
     'comments.edit': {
       input: { commentId: string; text?: string; assigneeId?: string | null; resolved?: boolean }

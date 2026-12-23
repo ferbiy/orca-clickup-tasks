@@ -1,5 +1,5 @@
 // Sample tasks for panel checks and view tests (the same tasks as docs/design/Main.dc.html).
-import type { ListTasksPage, SettingsState, SpaceChildren, SpaceRef, StartOptions, StatusOption, TaskComment, TaskDetail, TaskSummary } from '../shared/model'
+import type { ListTasksPage, Person, SettingsState, SpaceChildren, SpaceRef, StartOptions, StatusOption, TaskComment, TaskDetail, TaskSummary } from '../shared/model'
 
 const base = { customId: null, parentId: null, updatedAt: 1, dueDate: null }
 // Both presets match some tasks: created today = at or after local midnight, estimates mixed.
@@ -33,7 +33,7 @@ export const checkPage: ListTasksPage = { listId: 'L-web', page: 0, tasks: check
 
 export const checkDetail: TaskDetail = {
   ...checkTasks[2]!,
-  dueDate: Date.now() + 3 * 86_400_000,
+  dueDate: new Date(new Date().setHours(4, 0, 0, 0)).getTime() + 3 * 86_400_000,
   description: 'Move the **billing webhooks** to v2.\n\n- keep the old endpoint for one release\n- add signature checks',
   checklists: [
     {
@@ -65,8 +65,8 @@ export const checkDetail: TaskDetail = {
 
 const person = { id: 'u2', name: 'Sam Reyes', initials: 'SR' }
 export const checkComments: TaskComment[] = [
-  { id: 'c1', author: person, text: 'Staging looks good, switching traffic tomorrow.', assignee: null, resolved: false, createdAt: Date.now() - 3_600_000, replyCount: 0 },
-  { id: 'c2', author: { id: 'u1', name: 'Linh Nguyen', initials: 'LN' }, text: 'Can we keep v1 alive until Friday?', assignee: person, resolved: false, createdAt: Date.now() - 7_200_000, replyCount: 2 },
+  { id: 'c1', author: person, text: '**Staging looks good.** Switching traffic tomorrow:\n\n- drain the `v1` queue\n- see [the runbook](https://example.com/runbook)', assignee: null, resolved: false, createdAt: Date.now() - 3_600_000, replyCount: 0 },
+  { id: 'c2', author: { id: 'u1', name: 'Linh Nguyen', initials: 'LN' }, text: '@Sam Reyes can we keep v1 alive until Friday?\nThen we can drop it.', assignee: person, resolved: false, createdAt: Date.now() - 7_200_000, replyCount: 2 },
   { id: 'c3', author: null, text: 'Created from the billing epic.', assignee: null, resolved: false, createdAt: Date.now() - 86_400_000, replyCount: 0 }
 ]
 
@@ -102,3 +102,12 @@ export const checkSettings: SettingsState = {
   },
   agents: [{ id: 'claude', label: 'Claude' }, { id: 'codex', label: 'Codex' }]
 }
+
+export const checkMembers: Person[] = [
+  { id: 'u3', name: 'Ada Okafor', initials: 'AO' },
+  { id: 'u4', name: 'Jonas Weber', initials: 'JW' },
+  { id: 'u1', name: 'Linh Nguyen', initials: 'LN' },
+  { id: 'u5', name: 'Mira Costa', initials: 'MC' },
+  { id: 'u2', name: 'Sam Reyes', initials: 'SR' }
+]
+export const checkSpaceTags: string[] = ['api', 'backend', 'billing', 'bug', 'design', 'docs', 'migration']

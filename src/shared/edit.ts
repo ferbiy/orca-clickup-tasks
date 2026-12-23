@@ -1,6 +1,6 @@
 // Pure helpers for the detail editor (T29): date/duration/parent inputs and comment rich parts.
 // No Orca, no Node. Local time everywhere: ClickUp stores a date-only value at 04:00 local.
-import type { DateValue, Person } from './model'
+import type { DateValue, Person, StatusOption, TaskDetail, TaskPatch, TaskSummary } from './model'
 import { findTaskUrls, isCustomTaskId } from './task-url'
 
 function pad(n: number): string {
@@ -122,4 +122,76 @@ export function commentParts(text: string, mentions: readonly Person[]): Comment
   }
   if (rest !== '') parts.push({ text: rest })
   return parts
+}
+
+/** `people` without `delta.remove` and with `delta.add`; a name not in `known` shows as its id. */
+export function applyPeopleDelta(
+  people: readonly Person[],
+  delta: { add: readonly string[]; remove: readonly string[] },
+  known: readonly Person[]
+): Person[] {
+  const next = people.filter((p) => !delta.remove.includes(p.id))
+  for (const id of delta.add) {
+    if (next.some((p) => p.id === id)) continue
+    next.push(known.find((m) => m.id === id) ?? { id, name: id, initials: id.slice(0, 2).toUpperCase() })
+  }
+  return next
+}
+
+/**
+ * The task as it looks once `patch` lands, for the panel's optimistic update and the worker's cached
+ * row. Applying the same patch twice changes nothing more.
+ */
+export function applyTaskPatch<T extends TaskSummary | TaskDetail>(
+  task: T,
+  patch: TaskPatch,
+  known: { statuses: readonly StatusOption[]; people: readonly Person[] }
+): T {
+  const next = { ...task } as TaskSummary & Partial<TaskDetail>
+  if (patch.name !== undefined) next.name = patch.name
+  if (patch.status !== undefined) {
+    const found = known.statuses.find((st) => st.name === patch.status)
+    next.status = { name: patch.status, type: found?.type ?? task.status.type, color: found?.color ?? null }
+  }
+  if (patch.priority !== undefined) next.priority = patch.priority
+  if (patch.dueDate !== undefined) next.dueDate = patch.dueDate?.at ?? null
+  if (patch.timeEstimateMs !== undefined) next.timeEstimateMs = patch.timeEstimateMs
+  if (patch.parentId !== undefined) next.parentId = patch.parentId
+  if (patch.assignees !== undefined && next.assignees) next.assignees = applyPeopleDelta(next.assignees, patch.assignees, known.people)
+  // Only a TaskDetail has these; a cached summary row stays slim.
+  if (next.watchers) {
+    if (patch.markdownDescription !== undefined) next.description = patch.markdownDescription
+    if (patch.startDate !== undefined) next.startDate = patch.startDate?.at ?? null
+    if (patch.watchers !== undefined) next.watchers = applyPeopleDelta(next.watchers, patch.watchers, known.people)
+  }
+  return next as T
+}
+
+/** The weeks of a month (Monday first) as day numbers; null pads the first and last week. */
+export function monthDays(year: number, month: number): (number | null)[] {
+  const lead = (new Date(year, month, 1).getDay() + 6) % 7
+  const count = new Date(year, month + 1, 0).getDate()
+  const cells: (number | null)[] = [...Array<null>(lead).fill(null), ...Array.from({ length: count }, (_, i) => i + 1)]
+  while (cells.length % 7 !== 0) cells.push(null)
+  return cells
+}
+
+/** That calendar day, keeping the time of day `current` has (date-only stays date-only). */
+export function onDay(year: number, month: number, day: number, current: number | null): DateValue {
+  if (current === null || !hasTimeOfDay(current)) return dateOnly(year, month, day)
+  const time = new Date(current)
+  return { at: atLocal(year, month, day, time.getHours(), time.getMinutes()), hasTime: true }
+}
+
+const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/
+
+/**
+ * Comment text for Orca's Markdown: HTML tags outside code are escaped, so they show as typed
+ * (Orca sanitizes too, but would still draw harmless tags). A single newline stays a line break.
+ */
+export function commentMarkdown(text: string): string {
+  return text
+    .split(CODE)
+    .map((part, i) => (i % 2 === 1 ? part : part.replace(/<(?=[a-z/!?])/gi, '\\<').replace(/(\S)\n(?=\S)/g, '$1  \n')))
+    .join('')
 }

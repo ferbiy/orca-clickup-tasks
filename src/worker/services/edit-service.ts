@@ -1,14 +1,18 @@
-// Every panel write to a task or its comments (Phase 8a/8b). Task writes answer the fresh
-// TaskDetail so the panel can swap it in; comment writes answer nothing but ok.
+// Every panel write to a task or its comments (Phase 8a/8b). A write sends its own field and answers
+// what ClickUp confirmed about it; the task is never fetched again afterwards.
 import { PluginError } from '../../shared/errors'
 import type {
+  Checklist,
   ChecklistAction,
   CommentInput,
   Person,
-  TaskDetail,
-  TaskPatch
+  PostedComment,
+  SavedTask,
+  SubtaskRef,
+  TaskPatch,
+  TextGuard
 } from '../../shared/model'
-import type { Clock, PanelPoster } from '../ports'
+import type { Clock } from '../ports'
 import type { CacheStore } from '../stores/cache-store'
 import type { AuthService } from './auth-service'
 import type { TaskService } from './task-service'
@@ -17,7 +21,6 @@ export interface EditServiceDeps {
   auth: AuthService
   tasks: TaskService
   cache: CacheStore
-  post: PanelPoster
   clock: Clock
   /** Members and Space tags are re-fetched after this long. Default 1 hour. */
   pickerMaxAgeMs?: number
@@ -30,72 +33,66 @@ export class EditService {
     this.pickerMaxAgeMs = deps.pickerMaxAgeMs ?? 60 * 60_000
   }
 
-  /** Re-fetches the task (fresh cache row), tells the panels, and answers the detail. */
-  private async refreshed(taskId: string): Promise<TaskDetail> {
-    const task = await this.deps.tasks.get(taskId)
-    this.deps.post('tasks.changed', { fetchedAt: this.deps.clock() })
-    return task
-  }
-
-  /** The task a write answers: `answerTaskId` when given (a subtask write reads the parent). */
-  private async answer(taskId: string, answerTaskId?: string): Promise<TaskDetail> {
-    const task = await this.refreshed(taskId)
-    return answerTaskId !== undefined && answerTaskId !== taskId ? this.deps.tasks.get(answerTaskId) : task
-  }
-
   /**
-   * Writes the patch. With `expectedUpdatedAt` the task is fetched first and a different
-   * updatedAt means someone else changed it: 'conflict' and nothing is written.
+   * Writes the patch. With `guard` the task is fetched first; when the guarded text is no longer what
+   * the panel saw, someone else changed it: 'conflict' and nothing is written.
    */
-  async patch(
-    taskId: string,
-    patch: TaskPatch,
-    options: { expectedUpdatedAt?: number; answerTaskId?: string } = {}
-  ): Promise<TaskDetail> {
+  async patch(taskId: string, patch: TaskPatch, guard?: TextGuard): Promise<SavedTask> {
     const tracker = await this.deps.auth.tracker()
-    if (options.expectedUpdatedAt !== undefined) {
+    if (guard) {
       const current = await this.deps.tasks.get(taskId)
-      if (current.updatedAt !== options.expectedUpdatedAt) {
+      const changed =
+        (guard.name !== undefined && guard.name !== current.name) ||
+        (guard.markdownDescription !== undefined && guard.markdownDescription !== current.description)
+      // Both: other edits also move updatedAt, and ClickUp may store markdown slightly differently.
+      if (changed && current.updatedAt !== guard.updatedAt) {
         throw new PluginError('conflict', 'This task changed in ClickUp. It was reloaded; your text is kept.')
       }
     }
-    await tracker.updateTask(taskId, patch)
-    return this.answer(taskId, options.answerTaskId)
+    const saved = await tracker.updateTask(taskId, patch)
+    await this.deps.tasks.wrote(taskId, patch, patch.assignees?.add.length ? await this.deps.cache.knownPeople() : [])
+    return saved
   }
 
-  async tag(taskId: string, name: string, action: 'add' | 'remove'): Promise<TaskDetail> {
+  async tag(taskId: string, name: string, action: 'add' | 'remove'): Promise<{ ok: true }> {
     const tracker = await this.deps.auth.tracker()
     if (action === 'add') await tracker.addTag(taskId, name)
     else await tracker.removeTag(taskId, name)
-    return this.refreshed(taskId)
+    await this.deps.tasks.wrote(taskId, {})
+    return { ok: true as const }
   }
 
-  async checklist(taskId: string, action: ChecklistAction): Promise<TaskDetail> {
+  async checklist(taskId: string, action: ChecklistAction): Promise<Checklist | null> {
     const tracker = await this.deps.auth.tracker()
-    await tracker.checklist(taskId, action)
-    return this.refreshed(taskId)
+    const saved = await tracker.checklist(taskId, action)
+    await this.deps.tasks.wrote(taskId, {})
+    return saved
   }
 
-  /** Creates a subtask in the parent's List (the subtask entry carries no list id). */
-  async createSubtask(taskId: string, name: string): Promise<TaskDetail> {
+  /** Creates a subtask in `listId`, the parent's List. */
+  async createSubtask(taskId: string, listId: string, name: string): Promise<SubtaskRef> {
+    await this.deps.tasks.assertList(listId)
     const tracker = await this.deps.auth.tracker()
-    const parent = await this.deps.tasks.get(taskId)
-    if (!parent.list.id) throw new PluginError('invalid_input', 'This task has no List to hold a subtask.')
-    await tracker.createSubtask(parent.list.id, taskId, name)
-    return this.refreshed(taskId)
+    const created = await tracker.createSubtask(listId, taskId, name)
+    await this.deps.tasks.wrote(taskId, {})
+    return created
   }
 
-  /** Members of the selected Workspace, cached for the picker window. */
-  async members(refresh: boolean): Promise<Person[]> {
+  /** Who can see a List, cached for the picker window: per Space, or per List in a private Space. */
+  async members(at: { listId: string; spaceId: string | null }, refresh: boolean): Promise<Person[]> {
     const { tracker, teamId } = await this.deps.auth.session()
     const now = this.deps.clock()
+    const listKey = `list:${at.listId}`
+    const spaceKey = at.spaceId === null ? listKey : `space:${at.spaceId}`
     if (!refresh) {
-      const cached = await this.deps.cache.readMembers(teamId, now, this.pickerMaxAgeMs)
-      if (cached) return cached
+      for (const key of new Set([spaceKey, listKey])) {
+        const cached = await this.deps.cache.readMembers(key, now, this.pickerMaxAgeMs)
+        if (cached) return cached
+      }
     }
-    const members = await tracker.listMembers(teamId)
-    await this.deps.cache.writeMembers(teamId, now, members)
-    return members
+    const { people, perList } = await tracker.listMembers(teamId, at)
+    await this.deps.cache.writeMembers(perList ? listKey : spaceKey, now, people)
+    return people
   }
 
   /** Tag names of a Space, cached for the picker window. */
@@ -111,16 +108,12 @@ export class EditService {
     return tags
   }
 
-  async addComment(taskId: string, comment: CommentInput): Promise<{ ok: true }> {
-    const tracker = await this.deps.auth.tracker()
-    await tracker.addComment(taskId, comment)
-    return { ok: true as const }
+  async addComment(taskId: string, comment: CommentInput): Promise<PostedComment> {
+    return (await this.deps.auth.tracker()).addComment(taskId, comment)
   }
 
-  async replyComment(commentId: string, comment: CommentInput): Promise<{ ok: true }> {
-    const tracker = await this.deps.auth.tracker()
-    await tracker.replyComment(commentId, comment)
-    return { ok: true as const }
+  async replyComment(commentId: string, comment: CommentInput): Promise<PostedComment> {
+    return (await this.deps.auth.tracker()).replyComment(commentId, comment)
   }
 
   async editComment(

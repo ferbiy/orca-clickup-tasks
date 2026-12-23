@@ -2,7 +2,7 @@
 // Raw DTOs live in ./dto.ts, DTO → model mapping in ./mapper.ts.
 import { PluginError } from '../shared/errors'
 import { commentParts } from '../shared/edit'
-import type { CommentInput, DateValue, Priority, TaskPatch, TaskSummary } from '../shared/model'
+import type { CommentInput, DateValue, PostedComment, Priority, TaskPatch, TaskSummary } from '../shared/model'
 import { LIST_IDS_PER_REQUEST, type TaskTracker, type TaskTrackerFactory } from '../tracker/tracker'
 import { createClickUpHttp, type ClickUpHttp, type FetchLike, type RateGate } from './http'
 import {
@@ -11,8 +11,13 @@ import {
   mapTaskDetail,
   mapTaskSummary,
   parseComments,
-  parseCreatedId,
+  parseCreatedSubtask,
+  parseListMembers,
   parseMembers,
+  parsePostedComment,
+  parsePrivateSpaceMembers,
+  parseSavedChecklist,
+  parseSavedTask,
   parseSpaceChildren,
   parseSpaces,
   parseSpaceTags,
@@ -151,7 +156,7 @@ export function createClickUpTracker(http: ClickUpHttp): TaskTracker {
     },
 
     async updateTask(taskId, patch) {
-      await http.request('PUT', `/task/${requireId(taskId, 'taskId')}`, { body: patchBody(patch) })
+      return parseSavedTask(await http.request<unknown>('PUT', `/task/${requireId(taskId, 'taskId')}`, { body: patchBody(patch) }))
     },
 
     async addTag(taskId, name) {
@@ -167,46 +172,49 @@ export function createClickUpTracker(http: ClickUpHttp): TaskTracker {
       return parseSpaceTags(json).sort((a, b) => a.localeCompare(b))
     },
 
-    async listMembers(teamId) {
-      const json = await http.request<unknown>('GET', '/team')
-      return parseMembers(json, teamId).map(mapPerson)
+    async listMembers(teamId, at) {
+      const team = requireId(teamId, 'teamId')
+      const list = requireId(at.listId, 'listId')
+      const [teams, spaces] = await Promise.all([
+        http.request<unknown>('GET', '/team'),
+        at.spaceId === null ? null : http.request<unknown>('GET', `/team/${team}/space`, { query: { archived: false } })
+      ])
+      const inSpace = at.spaceId === null ? null : parsePrivateSpaceMembers(spaces, at.spaceId)
+      if (inSpace === null) return { people: parseMembers(teams, teamId).map(mapPerson), perList: false }
+      // A List of a private Space can also be shared with people outside that Space.
+      const shared = await http.request<unknown>('GET', `/list/${list}/member`).then(parseListMembers, (error: unknown) => {
+        if (error instanceof PluginError && error.code === 'not_found') return []
+        throw error
+      })
+      const byId = new Map([...shared, ...inSpace].map((p) => [p.id, mapPerson(p)]))
+      return { people: [...byId.values()].sort((a, b) => a.name.localeCompare(b.name)), perList: true }
     },
 
     async checklist(taskId, action) {
+      const list = () => `/checklist/${requireId((action as { checklistId: string }).checklistId, 'checklistId')}`
       switch (action.kind) {
         case 'create':
-          await http.request('POST', `/task/${requireId(taskId, 'taskId')}/checklist`, { body: { name: action.name } })
-          return
+          return parseSavedChecklist(
+            await http.request<unknown>('POST', `/task/${requireId(taskId, 'taskId')}/checklist`, { body: { name: action.name } })
+          )
         case 'rename':
-          await http.request('PUT', `/checklist/${requireId(action.checklistId, 'checklistId')}`, {
-            body: { name: action.name }
-          })
-          return
+          return parseSavedChecklist(await http.request<unknown>('PUT', list(), { body: { name: action.name } }))
         case 'delete':
-          await http.request('DELETE', `/checklist/${requireId(action.checklistId, 'checklistId')}`)
-          return
+          await http.request('DELETE', list())
+          return null
         case 'addItem':
-          await http.request('POST', `/checklist/${requireId(action.checklistId, 'checklistId')}/checklist_item`, {
-            body: { name: action.name }
-          })
-          return
+          return parseSavedChecklist(await http.request<unknown>('POST', `${list()}/checklist_item`, { body: { name: action.name } }))
         case 'editItem': {
           const body: { name?: string; resolved?: boolean } = {}
           if (action.name !== undefined) body.name = action.name
           if (action.resolved !== undefined) body.resolved = action.resolved
-          await http.request(
-            'PUT',
-            `/checklist/${requireId(action.checklistId, 'checklistId')}/checklist_item/${requireId(action.itemId, 'itemId')}`,
-            { body }
+          return parseSavedChecklist(
+            await http.request<unknown>('PUT', `${list()}/checklist_item/${requireId(action.itemId, 'itemId')}`, { body })
           )
-          return
         }
         case 'deleteItem':
-          await http.request(
-            'DELETE',
-            `/checklist/${requireId(action.checklistId, 'checklistId')}/checklist_item/${requireId(action.itemId, 'itemId')}`
-          )
-          return
+          await http.request('DELETE', `${list()}/checklist_item/${requireId(action.itemId, 'itemId')}`)
+          return null
       }
     },
 
@@ -214,25 +222,15 @@ export function createClickUpTracker(http: ClickUpHttp): TaskTracker {
       const json = await http.request<unknown>('POST', `/list/${requireId(listId, 'listId')}/task`, {
         body: { name, parent: parentId }
       })
-      return parseCreatedId(json)
+      return parseCreatedSubtask(json, name)
     },
 
     async addComment(taskId, comment) {
-      const id = await postComment(http, `/task/${requireId(taskId, 'taskId')}/comment`, comment)
-      if (id !== null && comment.mentions.length > 0) {
-        await http.request('PUT', `/comment/${requireId(id, 'commentId')}`, {
-          body: { comment: commentParts(comment.text, comment.mentions) }
-        })
-      }
+      return postComment(http, `/task/${requireId(taskId, 'taskId')}/comment`, comment)
     },
 
     async replyComment(commentId, comment) {
-      const id = await postComment(http, `/comment/${requireId(commentId, 'commentId')}/reply`, comment)
-      if (id !== null && comment.mentions.length > 0) {
-        await http.request('PUT', `/comment/${requireId(id, 'commentId')}`, {
-          body: { comment: commentParts(comment.text, comment.mentions) }
-        })
-      }
+      return postComment(http, `/comment/${requireId(commentId, 'commentId')}/reply`, comment)
     },
 
     async editComment(commentId, edit) {
@@ -281,12 +279,13 @@ export function patchBody(patch: TaskPatch): Record<string, unknown> {
   return body
 }
 
-/** POSTs a comment or reply; answers the new comment's id, or null when ClickUp hid it. */
-async function postComment(http: ClickUpHttp, path: string, comment: CommentInput): Promise<string | null> {
-  const json = await http.request<unknown>('POST', path, {
-    body: { comment_text: comment.text, notify_all: false }
-  })
-  return parseCreatedId(json)
+/** POSTs a comment or reply, then rewrites it with real mentions when it has any. */
+async function postComment(http: ClickUpHttp, path: string, comment: CommentInput): Promise<PostedComment> {
+  const posted = parsePostedComment(await http.request<unknown>('POST', path, { body: { comment_text: comment.text, notify_all: false } }))
+  if (comment.mentions.length > 0) {
+    await http.request('PUT', `/comment/${requireId(posted.id, 'commentId')}`, { body: { comment: commentParts(comment.text, comment.mentions) } })
+  }
+  return posted
 }
 
 /** What the worker's composition root uses: one tracker per credential, one request budget for all. */

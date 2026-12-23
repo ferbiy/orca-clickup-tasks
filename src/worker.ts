@@ -69,7 +69,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   const tasks = new TaskService({ auth, cache, post, clock })
   const scope = new ScopeService({ prefs, cache, childrenOf: (spaceId) => tasks.children(spaceId, false), clock })
   tasks.setScope(scope)
-  const edit = new EditService({ auth, tasks, cache, post, clock })
+  const edit = new EditService({ auth, tasks, cache, clock })
   const transitions = new TransitionService({ tasks, prefs, clock, log, agentLabel })
   const watcher = new RunWatcher({
     links,

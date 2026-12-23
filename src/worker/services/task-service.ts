@@ -2,17 +2,20 @@
 // instantly and ClickUp's ~100 requests/minute budget is spent only on explicit refreshes.
 // Only tasks of the chosen Lists (ScopeService) are listed, opened or handed to a start.
 import { PluginError } from '../../shared/errors'
+import { applyTaskPatch } from '../../shared/edit'
 import { isCustomTaskId } from '../../shared/task-url'
 import type {
   CommentCursor,
   CommentPage,
   ListTasksPage,
+  Person,
   SpaceChildren,
   SpaceRef,
   StatusOption,
   TaskComment,
   TaskDetail,
   TaskListResult,
+  TaskPatch,
   TaskSummary,
   UpdateTaskRequest
 } from '../../shared/model'
@@ -217,10 +220,27 @@ export class TaskService {
     if (request.status) await tracker.setStatus(request.taskId, request.status)
     const comment = request.comment?.trim()
     if (comment) await tracker.addComment(request.taskId, { text: comment, mentions: [] })
-    if (request.status) {
-      await this.get(request.taskId)
-      this.deps.post('tasks.changed', { fetchedAt: this.deps.clock() })
+    if (request.status) await this.wrote(request.taskId, { status: request.status })
+  }
+
+  /**
+   * After a write: the cached row gets the written fields and the panels re-read it. ClickUp is not
+   * asked again; the remembered detail is dropped so the next open is fresh.
+   */
+  async wrote(taskId: string, patch: TaskPatch, people: readonly Person[] = []): Promise<void> {
+    this.recent.delete(taskId)
+    const { teamId } = await this.deps.auth.session()
+    const row = (await this.deps.cache.readTasks(teamId))?.tasks.find((t) => t.id === taskId)
+    if (row) {
+      const statuses = patch.status === undefined ? null : await this.cachedStatuses(row.list.id)
+      await this.deps.cache.patchTask(applyTaskPatch(row, patch, { statuses: statuses ?? [], people }))
     }
+    this.deps.post('tasks.changed', { fetchedAt: this.deps.clock() })
+  }
+
+  /** Refuses a List outside the chosen ones. */
+  async assertList(listId: string): Promise<void> {
+    await this.requireScope().assertList(listId)
   }
 
   private async fetchList(): Promise<TaskListResult> {

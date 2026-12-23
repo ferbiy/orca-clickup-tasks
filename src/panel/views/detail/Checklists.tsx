@@ -4,7 +4,7 @@ import { Box, Button, Checkbox, IconButton, Input, Progress, Row, Stack, Text, r
 import * as edit from '../../edit'
 import * as s from '../../state'
 import type { Checklist, TaskDetail } from '../../../shared/model'
-import { SectionTitle } from './shared'
+import { FieldError, SectionTitle } from './shared'
 
 /** A checklist name row: text, or the rename Input when that list is being renamed. */
 function ChecklistTitle({ task, cl }: { task: TaskDetail; cl: Checklist }) {
@@ -130,6 +130,7 @@ export function Checklists({ task }: { task: TaskDetail }) {
       {items.length > 0 ? (
         <Progress label={`Checklist ${resolved} of ${items.length}`} value={Math.round((resolved / items.length) * 100)} />
       ) : null}
+      <FieldError field="checklists" />
       {task.checklists.map((cl) => (
         <Box key={cl.id} padding="sm" radius="md" background="muted">
           <Stack gap="xs">

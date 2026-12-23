@@ -144,3 +144,15 @@ items), `task-source-service.ts` (board columns, `column` paging), `register.ts`
 | Requests | The board is the list answer. Extra: statuses of up to 5 uncached Lists with tasks on screen per answer (then cached for an hour), and one page (or none, from the cache) per column Load more, on click only. All through the same 80-a-minute budget. | Low |
 | Capabilities, network, storage | No new capability or destination. `TaskSummary` in the existing My tasks cache now also holds assignee ids, names and initials (already shown in the panel's detail). | None |
 
+## Re-check for 0.6.0: editing on the task screen (2026-12-23)
+
+Scope: `src/panel/edit.ts`, `src/panel/views/detail/`, `edit-service.ts`, `task-service.ts`,
+`clickup-tracker.ts`, `mapper.ts`.
+
+| Area | Finding | Risk |
+|---|---|---|
+| ClickUp writes | Only on a press or Enter by the person, one field per request, through the same worker requests as before. The panel opens only tasks in the chosen Lists and writes to the open task or its subtasks; as before, the worker does not check the List again before a write (creating a subtask does). Enter in the tag picker never creates a tag. | Low |
+| Conflicts | Name and description are still checked against someone else's edit before saving. Tags, people, dates, priority and status are plain writes: the last one wins, as in ClickUp. | Low |
+| Untrusted text | Comments are drawn by Orca's `Markdown` (sanitized, no remote images). `commentMarkdown` first escapes anything that looks like a tag, so HTML shows as text. Tag and member names are plain text. | None |
+| Requests | Opening a task no longer loads comments, and no edit reads the task again. New reads (`/team/{id}/space`, `/list/{id}/member`, `/space/{id}/tag`) run only when a picker opens and are cached for an hour. All through the same 80-a-minute budget. | None |
+| Capabilities, network, storage | No new capability, destination or ClickUp permission. The member cache now holds lists per Space or List. | None |

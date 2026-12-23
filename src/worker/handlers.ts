@@ -15,7 +15,8 @@ import type {
   StatusOverride,
   StatusTransition,
   TaskContextMode,
-  TaskPatch
+  TaskPatch,
+  TextGuard
 } from '../shared/model'
 import type { Clipboard, PanelPoster } from './ports'
 import type { AuthService } from './services/auth-service'
@@ -320,10 +321,16 @@ export function parseOverride(value: unknown): StatusOverride {
   throw new PluginError('invalid_input', 'Bad status choice.')
 }
 
-function optionalEpochMs(value: unknown, field: string): number | undefined {
+/** What the panel saw of the text it overwrites, or undefined. */
+function optionalGuard(value: unknown): TextGuard | undefined {
   if (value === undefined) return undefined
-  if (typeof value !== 'number' || !Number.isFinite(value)) throw new PluginError('invalid_input', `${field} must be epoch ms.`)
-  return value
+  const v = value as { updatedAt?: unknown; name?: unknown; markdownDescription?: unknown } | null
+  if (typeof v?.updatedAt !== 'number' || !Number.isFinite(v.updatedAt)) throw new PluginError('invalid_input', 'guard.updatedAt must be epoch ms.')
+  return {
+    updatedAt: v.updatedAt,
+    ...(typeof v.name === 'string' ? { name: v.name } : {}),
+    ...(typeof v.markdownDescription === 'string' ? { markdownDescription: v.markdownDescription } : {})
+  }
 }
 
 export function registerHandlers(orca: OrcaWorkerApi, s: Services): void {
@@ -408,11 +415,7 @@ export function registerHandlers(orca: OrcaWorkerApi, s: Services): void {
 
   handle('tasks.patch', (input) =>
     r('tasks.patch', () =>
-      s.edit.patch(requireString(input?.taskId, 'taskId'), parseTaskPatch(input?.patch), {
-        expectedUpdatedAt: optionalEpochMs(input?.expectedUpdatedAt, 'expectedUpdatedAt'),
-        answerTaskId:
-          typeof input?.answerTaskId === 'string' && input.answerTaskId !== '' ? input.answerTaskId : undefined
-      })
+      s.edit.patch(requireString(input?.taskId, 'taskId'), parseTaskPatch(input?.patch), optionalGuard(input?.guard))
     )
   )
   handle('tasks.tag', (input) =>
@@ -429,10 +432,21 @@ export function registerHandlers(orca: OrcaWorkerApi, s: Services): void {
   )
   handle('tasks.createSubtask', (input) =>
     r('tasks.createSubtask', () =>
-      s.edit.createSubtask(requireString(input?.taskId, 'taskId'), requireName(input?.name, 'Subtask name'))
+      s.edit.createSubtask(
+        requireString(input?.taskId, 'taskId'),
+        requireString(input?.listId, 'listId'),
+        requireName(input?.name, 'Subtask name')
+      )
     )
   )
-  handle('workspace.members', (input) => r('workspace.members', () => s.edit.members(input?.refresh === true)))
+  handle('tasks.members', (input) =>
+    r('tasks.members', () =>
+      s.edit.members(
+        { listId: requireString(input?.listId, 'listId'), spaceId: typeof input?.spaceId === 'string' && input.spaceId ? input.spaceId : null },
+        input?.refresh === true
+      )
+    )
+  )
   handle('tasks.spaceTags', (input) =>
     r('tasks.spaceTags', () => s.edit.spaceTags(requireString(input?.spaceId, 'spaceId'), input?.refresh === true))
   )

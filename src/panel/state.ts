@@ -226,18 +226,33 @@ export const locked = atom<Record<string, EditableField[]>>('locked', {}, { pers
 /** Fields with a write in flight; their controls show busy and stay disabled. */
 export const saving = atom<EditableField[]>('saving', [])
 
-/** Workspace members for the people pickers; loaded on first use, cached by the worker. */
-export const members = atom<Person[] | null>('members', null)
-export const membersLoading = atom<boolean>('membersLoading', false)
+/** Why a field's last write was rolled back, shown beside that field until its next write. */
+export const fieldErrors = atom<Partial<Record<EditableField, string>>>('fieldErrors', {})
 
-/** The open task's Space tag names, loaded when the tags row first edits. */
+/** Who can see a List, for the people pickers; loaded when a picker opens, cached by the worker. */
+export const members = atom<{ listId: string; people: Person[] } | null>('members', null)
+/** The List whose members are loading. */
+export const membersLoading = atom<string | null>('membersLoading', null)
+
+/** A Space's tag names, loaded when the tag picker opens; kept while tasks of that Space open. */
 export const spaceTags = atom<{ spaceId: string; tags: string[] } | null>('spaceTags', null)
-export const spaceTagsLoading = atom<boolean>('spaceTagsLoading', false)
+/** The Space whose tags are loading. */
+export const spaceTagsLoading = atom<string | null>('spaceTagsLoading', null)
+/** Why the open picker could not load its choices. */
+export const pickerError = atom<string | null>('pickerError', null)
+
+/** The month the open date picker shows; null: the month of the date, else this month. */
+export const dateMonth = atom<{ year: number; month: number } | null>('dateMonth', null)
+
+/** The task whose comments section is open. Comments load only then. */
+export const commentsOpen = atom<string | null>('commentsOpen', null, { persist: 'plugin' })
+/** A comment write that was rolled back: a draft key or comment id, and why. */
+export const commentError = atom<{ key: string; text: string } | null>('commentError', null)
 
 /** A two-press delete in flight ('comment:ID' style keys; used from 8b). */
 export const confirm = atom<string | null>('confirm', null, { persist: 'plugin' })
 
-/** Comment composer/reply drafts by key ('new' or 'reply:<commentId>'); cleared on success. */
+/** Comment composer/reply drafts by key ('new:<taskId>' or 'reply:<commentId>'); a failed send puts its text back. */
 export const commentDrafts = atom<Record<string, string>>('commentDrafts', {})
 
 /** People inserted as `@Name` per draft key; dropped if their `@Name` leaves the text. */

@@ -53,6 +53,8 @@ version is in [Install](#install-orca-desktop-app) below.
 - **ClickUp links open here** (0.6.0, Overhedge Orca build with plugin link handlers): Cmd+click
   (Ctrl+click on Windows and Linux) on a ClickUp task link in a chat, a terminal or the dashboard
   preview opens the task in this panel instead of the browser. See [ClickUp links](#clickup-links-overhedge-build).
+- **Edit on the task screen** (0.6.0): tags, assignees, priority, due date and comments, without
+  leaving Orca. See [Editing a task](#editing-a-task).
 - **Tasks page tab** (Overhedge Orca build only): the same tasks, search, filters, status menu and
   Start, on Orca's own Tasks page, as a list or (0.5.0+) a Kanban board by status. See [Orca's Tasks page](#orcas-tasks-page-overhedge-build).
 - **Status colours** (0.4.1): every status shows its ClickUp colour: group titles, the status badge,
@@ -175,6 +177,27 @@ It has no hooks. It opens only links to `app.clickup.com` tasks. Only its worker
   keeps itself under 80 a minute for the panel and the Tasks page together, caches lists, statuses
   and the hierarchy, and stops after a 429 until ClickUp's reset time. The plugin itself polls
   nothing; the Tasks page asks for its list every two minutes while it is open (see below).
+
+## Editing a task
+
+<p>
+  <img src="docs/images/task-detail-light.png" width="380" alt="Task screen, light theme: status, priority, assignees and tags with a remove x, due date" />
+  <img src="docs/images/task-comments-dark.png" width="380" alt="Comments section, dark theme: newest comment last, rendered markdown, and the box for a new comment" />
+</p>
+
+- **Tags**: the x on a tag removes it. **Add tag** searches the tags of the task's Space. Enter takes
+  the first match and never creates a tag; a new tag needs a press on the **Create tag** row.
+- **Assignees**: the x removes a person, **Add** searches the people who can see the List.
+- **Priority** is a menu. **Due** opens a month to pick a day from, with Today, Tomorrow, +1 week and
+  Clear; the x beside the date clears it too. A picked day keeps the time of day the task had.
+- **Comments** load when you open the section: ClickUp's latest page (25), newest last, with **Load
+  older** on top and the box for a new comment at the end. Comments show as markdown without HTML.
+
+A change shows at once and is one ClickUp request. If ClickUp refuses it, the old value comes back
+with the reason beside the field, and an unsent comment goes back into its box.
+
+ClickUp's API does not say whether a List inside a public Space is private. For such a List the
+people picker offers the whole Workspace.
 
 ## ClickUp links (Overhedge build)
 

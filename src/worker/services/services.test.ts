@@ -163,7 +163,7 @@ describe('TaskService', () => {
     const w = world()
     await connected(w)
     await w.tasks.update({ taskId: '86c1x2a', status: 'review', comment: '  ' })
-    assert.deepEqual(w.tracker.calls.filter((c) => c.method !== 'verify' && c.method !== 'listTeams').map((c) => c.method), ['setStatus', 'getTask'])
+    assert.deepEqual(w.tracker.calls.filter((c) => c.method !== 'verify' && c.method !== 'listTeams').map((c) => c.method), ['setStatus'])
     await w.tasks.update({ taskId: '86c1x2a', comment: 'Done' })
     assert.equal(w.tracker.count('addComment'), 1)
   })

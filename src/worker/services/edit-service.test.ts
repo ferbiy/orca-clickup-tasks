@@ -21,8 +21,8 @@ function world() {
   const tasks = new TaskService({ auth, cache, post, clock: clock.now })
   // Every List is in scope here: scope rules are tested in services.test.ts.
   tasks.setScope({ get: async () => ({ spaces: [], folders: [], lists: [] }), isEmpty: () => false, listIds: async () => new Set<string>(), assertList: async () => {} })
-  const edit = new EditService({ auth, tasks, cache, post, clock: clock.now })
-  return { kv, secrets, tracker, posts, clock, auth, tasks, edit }
+  const edit = new EditService({ auth, tasks, cache, clock: clock.now })
+  return { kv, secrets, tracker, posts, clock, auth, tasks, edit, cache }
 }
 
 async function rejects(work: Promise<unknown>, code: string) {
@@ -30,23 +30,31 @@ async function rejects(work: Promise<unknown>, code: string) {
 }
 
 describe('EditService.patch', () => {
-  test('writes the patch, refreshes the row and answers the fresh detail', async () => {
+  test('writes the patch, updates the cached row and never reads the task', async () => {
     const w = world()
     await w.auth.connect('pk')
-    const detail = await w.edit.patch('t1', { name: 'renamed', priority: 'high' })
-    const call = w.tracker.calls.find((c) => c.method === 'updateTask')!
-    assert.deepEqual(call.args, ['t1', { name: 'renamed', priority: 'high' }])
-    assert.equal(detail.id, '86c1x2a')
+    await w.cache.writeTasks('t1', 1, w.tracker.tasks)
+    await w.edit.members({ listId: 'L1', spaceId: 's1' }, false)
+    const id = '86c1x2a'
+    const saved = await w.edit.patch(id, { name: 'renamed', priority: 'low' })
+    await w.edit.patch(id, { assignees: { add: ['u1'], remove: [] } })
+    await w.edit.tag(id, 'old', 'remove')
+    assert.deepEqual(w.tracker.calls.find((c) => c.method === 'updateTask')!.args, [id, { name: 'renamed', priority: 'low' }])
+    assert.deepEqual(saved, { updatedAt: 2, description: null })
+    const row = (await w.tasks.list(false)).tasks[0]!
+    assert.deepEqual([row.name, row.priority, row.assignees?.map((p) => p.name)], ['renamed', 'low', ['Linh N.']])
     assert.equal(w.posts.at(-1)?.event, 'tasks.changed')
+    assert.equal(w.tracker.count('getTask'), 0)
   })
 
-  test('expectedUpdatedAt guards the write; a mismatch is conflict and nothing is sent', async () => {
+  test("the guard refuses only when someone else changed that text", async () => {
     const w = world()
     await w.auth.connect('pk')
-    w.tracker.detail = { ...w.tracker.detail, updatedAt: 42 }
-    const ok = await w.edit.patch('t1', { name: 'x' }, { expectedUpdatedAt: 42 })
-    assert.equal(ok.updatedAt, 42)
-    await rejects(w.edit.patch('t1', { name: 'x' }, { expectedUpdatedAt: 41 }), 'conflict')
+    w.tracker.detail = { ...w.tracker.detail, name: 'theirs', updatedAt: 42 }
+    await rejects(w.edit.patch('t1', { name: 'x' }, { updatedAt: 41, name: 'mine' }), 'conflict')
+    assert.equal(w.tracker.count('updateTask'), 0)
+    // The task moved on (a tag, a comment) but its name did not.
+    await w.edit.patch('t1', { name: 'x' }, { updatedAt: 41, name: 'theirs' })
     assert.equal(w.tracker.count('updateTask'), 1)
   })
 
@@ -55,14 +63,6 @@ describe('EditService.patch', () => {
     await w.auth.connect('pk')
     w.tracker.fail.updateTask = new PluginError('forbidden', 'plan')
     await rejects(w.edit.patch('t1', { name: 'x' }), 'forbidden')
-  })
-
-  test('answerTaskId re-reads a different task for the answer', async () => {
-    const w = world()
-    await w.auth.connect('pk')
-    const detail = await w.edit.patch('child', { name: 'x' }, { answerTaskId: 'parent' })
-    assert.ok(w.tracker.calls.filter((c) => c.method === 'getTask').length >= 2)
-    assert.equal(detail.parentId, null) // answers FakeTracker's detail for 'parent'
   })
 })
 
@@ -76,7 +76,7 @@ describe('EditService tags, checklist and subtasks', () => {
     assert.deepEqual(w.tracker.calls.filter((c) => c.method === 'removeTag')[0]!.args, ['t1', 'old'])
   })
 
-  test('checklist actions pass through and the task refreshes', async () => {
+  test('checklist actions pass through', async () => {
     const w = world()
     await w.auth.connect('pk')
     await w.edit.checklist('t1', { kind: 'editItem', checklistId: 'cl1', itemId: 'i1', resolved: true })
@@ -86,28 +86,43 @@ describe('EditService tags, checklist and subtasks', () => {
     ])
   })
 
-  test("createSubtask uses the parent's list and refreshes the parent", async () => {
+  test('createSubtask goes to the given List without reading the parent', async () => {
     const w = world()
     await w.auth.connect('pk')
-    w.tracker.detail = { ...w.tracker.detail, list: { id: 'L9', name: 'Backlog' } }
-    await w.edit.createSubtask('t1', 'a child')
+    assert.equal((await w.edit.createSubtask('t1', 'L9', 'a child')).id, 'sub1')
     assert.deepEqual(w.tracker.calls.find((c) => c.method === 'createSubtask')!.args, ['L9', 't1', 'a child'])
+    assert.equal(w.tracker.count('getTask'), 0)
   })
 })
 
 describe('EditService members and space tags', () => {
-  test('members are cached for the window and refresh:true re-reads', async () => {
+  test("members are cached per Space, and per List when the Space is private", async () => {
     const w = world()
     await w.auth.connect('pk')
-    const first = await w.edit.members(false)
+    await w.edit.members({ listId: 'L1', spaceId: 's1' }, false)
+    await w.edit.members({ listId: 'L2', spaceId: 's1' }, false)
+    assert.equal(w.tracker.count('listMembers'), 1)
+    w.tracker.membersPerList = true
+    await w.edit.members({ listId: 'L3', spaceId: 's2' }, false)
+    await w.edit.members({ listId: 'L3', spaceId: 's2' }, false)
+    assert.equal(w.tracker.count('listMembers'), 2)
+    await w.edit.members({ listId: 'L4', spaceId: 's2' }, false)
+    assert.equal(w.tracker.count('listMembers'), 3)
+  })
+
+  test('members are cached for the window and refresh:true re-reads', async () => {
+    const at = { listId: 'L1', spaceId: 's1' }
+    const w = world()
+    await w.auth.connect('pk')
+    const first = await w.edit.members(at, false)
     assert.equal(first[0]!.name, 'Linh N.')
     assert.equal(w.tracker.count('listMembers'), 1)
-    await w.edit.members(false)
+    await w.edit.members(at, false)
     assert.equal(w.tracker.count('listMembers'), 1)
-    await w.edit.members(true)
+    await w.edit.members(at, true)
     assert.equal(w.tracker.count('listMembers'), 2)
     w.clock.advance(61 * 60_000)
-    await w.edit.members(false)
+    await w.edit.members(at, false)
     assert.equal(w.tracker.count('listMembers'), 3)
   })
 
@@ -127,12 +142,12 @@ describe('EditService members and space tags', () => {
 })
 
 describe('EditService comments', () => {
-  test('create, reply, edit and delete reach the tracker and answer ok', async () => {
+  test('create, reply, edit and delete reach the tracker', async () => {
     const w = world()
     await w.auth.connect('pk')
     const input = { text: 'hello @Linh', mentions: [{ id: '11', name: 'Linh', initials: 'L' }] }
-    assert.deepEqual(await w.edit.addComment('t1', input), { ok: true })
-    assert.deepEqual(await w.edit.replyComment('c1', { text: 're', mentions: [] }), { ok: true })
+    assert.deepEqual(await w.edit.addComment('t1', input), { id: 'posted', createdAt: 5 })
+    assert.deepEqual(await w.edit.replyComment('c1', { text: 're', mentions: [] }), { id: 'posted', createdAt: 5 })
     assert.deepEqual(await w.edit.editComment('c1', { resolved: true }), { ok: true })
     assert.deepEqual(await w.edit.deleteComment('c1'), { ok: true })
     assert.deepEqual(w.tracker.calls.find((c) => c.method === 'addComment')!.args, ['t1', input])

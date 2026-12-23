@@ -325,6 +325,12 @@ describe('createClickUpTracker', () => {
     })
   })
 
+  test("updateTask reads what ClickUp confirmed; an odd answer never fails a write that happened", async () => {
+    const { tracker } = setup([{ status: 200, body: { id: 't1', date_updated: '1795000000001', markdown_description: '* a' } }, { status: 200, body: [] }])
+    assert.deepEqual(await tracker.updateTask('t1', { name: 'x' }), { updatedAt: 1_795_000_000_001, description: '* a' })
+    assert.deepEqual(await tracker.updateTask('t1', { name: 'x' }), { updatedAt: null, description: null })
+  })
+
   test('tags add and remove hit /task/{id}/tag/{name}', async () => {
     const { tracker, calls } = setup([{ status: 200, body: {} }])
     await tracker.addTag('t1', 'billing v2')
@@ -335,19 +341,36 @@ describe('createClickUpTracker', () => {
     assert.equal(calls[1].url, `${BASE}/task/t1/tag/old`)
   })
 
-  test('listSpaceTags and listMembers read their GETs', async () => {
-    const { tracker, calls } = setup([
-      { status: 200, body: { tags: [{ name: 'alpha' }, { name: 'beta' }] } },
-      {
-        status: 200,
-        body: { teams: [{ id: 't9', members: [{ user: { id: 5, username: 'Bo Li' } }, { user: { id: '6', username: 'Ana' } }] }] }
-      }
-    ])
+  test('listSpaceTags reads the Space, sorted', async () => {
+    const { tracker, calls } = setup([{ status: 200, body: { tags: [{ name: 'beta' }, { name: 'alpha' }] } }])
     assert.deepEqual(await tracker.listSpaceTags('s1'), ['alpha', 'beta'])
     assert.equal(calls[0].url, `${BASE}/space/s1/tag`)
-    const members = await tracker.listMembers('t9')
-    assert.equal(calls[1].url, `${BASE}/team`)
-    assert.deepEqual(members.map((m) => m.name), ['Bo Li', 'Ana'])
+  })
+
+  describe('listMembers', () => {
+    const team = { teams: [{ id: 't9', members: [{ user: { id: 5, username: 'Bo' } }, { user: { id: 6, username: 'Ana' } }, { user: { id: 7, username: 'Cy' } }] }] }
+    const answer = (space: object, list: { status: number; body: object }) => (url: string) =>
+      url.endsWith('/team') ? { status: 200, body: team } : url.includes('/member') ? list : { status: 200, body: { spaces: [space] } }
+    const guest = { status: 200, body: { members: [{ id: 8, username: 'Guest' }] } }
+
+    test('a public Space offers the whole Workspace and asks nothing about the List', async () => {
+      const { tracker, calls } = setup(answer({ id: 's1', private: false }, guest))
+      const { people, perList } = await tracker.listMembers('t9', { listId: 'L1', spaceId: 's1' })
+      assert.deepEqual(people.map((m) => m.name), ['Bo', 'Ana', 'Cy'])
+      assert.equal(perList, false)
+      assert.deepEqual(calls.map((c) => c.url), [`${BASE}/team`, `${BASE}/team/t9/space?archived=false`])
+    })
+
+    test('a private Space offers its members and the people its List is shared with, nobody else', async () => {
+      const space = { id: 's1', private: true, members: [{ user: { id: 6, username: 'Ana' } }] }
+      const { tracker, calls } = setup(answer(space, guest))
+      const { people, perList } = await tracker.listMembers('t9', { listId: 'L1', spaceId: 's1' })
+      assert.deepEqual(people.map((m) => m.name), ['Ana', 'Guest'])
+      assert.equal(perList, true)
+      assert.equal(calls[2].url, `${BASE}/list/L1/member`)
+      const hidden = setup(answer(space, { status: 404, body: {} }))
+      assert.deepEqual((await hidden.tracker.listMembers('t9', { listId: 'L1', spaceId: 's1' })).people.map((m) => m.name), ['Ana'])
+    })
   })
 
   test('checklist actions hit the documented endpoints', async () => {
@@ -355,7 +378,7 @@ describe('createClickUpTracker', () => {
     await tracker.checklist('t1', { kind: 'create', name: 'QA' })
     await tracker.checklist('t1', { kind: 'rename', checklistId: 'cl1', name: 'Ship it' })
     await tracker.checklist('t1', { kind: 'delete', checklistId: 'cl1' })
-    await tracker.checklist('t1', { kind: 'addItem', checklistId: 'cl1', name: 'one' })
+    assert.deepEqual(await tracker.checklist('t1', { kind: 'addItem', checklistId: 'cl1', name: 'one' }), { id: 'cl1', name: '', items: [] })
     await tracker.checklist('t1', { kind: 'editItem', checklistId: 'cl1', itemId: 'i1', resolved: true })
     await tracker.checklist('t1', { kind: 'deleteItem', checklistId: 'cl1', itemId: 'i1' })
     assert.deepEqual(
@@ -374,10 +397,10 @@ describe('createClickUpTracker', () => {
     assert.deepEqual(JSON.parse(calls[4].body!), { resolved: true })
   })
 
-  test('createSubtask POSTs the parent in the list and answers the new id', async () => {
+  test('createSubtask POSTs the parent in the list and answers the new row', async () => {
     const { tracker, calls } = setup([{ status: 200, body: { id: 'sub9' } }])
-    const id = await tracker.createSubtask('L1', 't1', 'child task')
-    assert.equal(id, 'sub9')
+    const created = await tracker.createSubtask('L1', 't1', 'child task')
+    assert.deepEqual(created, { id: 'sub9', name: 'child task', status: { name: 'open', type: 'open', color: null } })
     assert.equal(calls[0].url, `${BASE}/list/L1/task`)
     assert.deepEqual(JSON.parse(calls[0].body!), { name: 'child task', parent: 't1' })
   })
