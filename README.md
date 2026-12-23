@@ -95,8 +95,10 @@ A headless `orca serve` has no plugin service, so this plugin cannot run there, 
 client in a browser cannot use it.
 
 Requires (0.6.0) an Overhedge Orca build **with plugin link handlers** (fork branch
-`overhedge/link-handlers`). Every other Orca refuses the 0.6.0 manifest and does not load the plugin:
-stock Orca, and older Overhedge builds, even ones numbered 1.4.319. Update Orca first, then the plugin;
+`overhedge/link-handlers`, from c6db3cc on). It asks for Orca `>=1.4.322`, which that build accepts
+whatever its own number; stock Orca up to 1.4.321 and older Overhedge builds refuse it with "requires
+Orca >=1.4.322", and a later stock Orca without link handlers with `unknown key "linkHandlers"`.
+Update Orca first, then the plugin;
 until then stay on 0.5.1. Updating from 0.5.1 asks for approval again (`settings:own` and the links).
 
 0.5.1 and older require Orca `>=1.4.273` (0.4.0 asks for `chat:send`, which only the Overhedge build knows: stock

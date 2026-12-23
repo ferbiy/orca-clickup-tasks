@@ -17,7 +17,7 @@
     "alt": "ClickUp Tasks in Orca's sidebar: My tasks grouped by status beside a task's detail with its status menu, checklist, subtasks and comments."
   },
   "engines": {
-    "orca": ">=1.4.319"
+    "orca": ">=1.4.322"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,

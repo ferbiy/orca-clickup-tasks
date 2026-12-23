@@ -76,10 +76,10 @@ The sections below are the upstream design of `feature/start-task`. This fork ch
   Status filter (cache or one ClickUp page); a closed column with closed hidden answers empty
   without a request. A drop is `action({ actionId: 'set-status' })`, the detail's checked status path.
 - **Links (0.6.0)**: `contributes.linkHandlers` (Overhedge build). `shared/task-url.ts` is the one task
-  URL parser. `worker/link-handler.ts` answers `linkHandler.task` without asking ClickUp: it stores
-  the task (`link.pendingTask`, `PendingTaskStore`, 60 s, taken once by `task.takePending` on mount)
-  and posts `task.open` for an open panel. `openTask` first resolves a Custom Task ID to ClickUp's id
-  (`tasks.get` with `teamId`). ClickUp's "Team not authorized" answers are `not_found`, not a sign-out.
+  URL parser. `worker/link-handler.ts` (`linkHandler.task`) only says whether a link is a task; Orca
+  then sends the panel in the clicked window `link.opened`, and `openLinkedTask` opens it, after
+  sign-in if needed. `openTask` first resolves a Custom Task ID to ClickUp's id (`tasks.get` with
+  `teamId`). ClickUp's "Team not authorized" answers are `not_found`, not a sign-out.
   `openLinksByDefault` lives only in Orca's declared settings, never in `prefs.settings`.
 - **Settings**: `prefs.settings` stores only fields the person set plus `version: 2`; `moveOnDone`
   defaults to false and a pre-version `true` (the old default, saved by 0.2.0's whole-object writes)

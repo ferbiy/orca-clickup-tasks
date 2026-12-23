@@ -23,7 +23,6 @@ import { registerTaskSource } from './worker/task-source/register'
 import { TaskSourceService } from './worker/task-source/task-source-service'
 import { CacheStore } from './worker/stores/cache-store'
 import { LinkStore } from './worker/stores/link-store'
-import { PendingTaskStore } from './worker/stores/pending-task-store'
 import { PrefsStore } from './worker/stores/prefs-store'
 import './protocol'
 
@@ -104,7 +103,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   registerHandlers(orca, { auth, oauth, scope, transitions, tasks, edit, clipboard: systemClipboard(), start, watcher, links, prefs, clock, post, log })
 
-  registerLinkHandler(orca, { pending: new PendingTaskStore(kv, clock), post, log })
+  registerLinkHandler(orca)
 
   // Orca's Tasks page (Overhedge build): same services, caches and request budget as the panel.
   const source = new TaskSourceService({ auth, tasks, scope, start, send, prefs, links, clock, agentLabel })

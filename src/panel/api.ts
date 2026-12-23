@@ -6,7 +6,7 @@ import type { Result } from '../shared/errors'
 import { doneCommentTemplate } from '../shared/display'
 import type { TaskLink, TaskSummary } from '../shared/model'
 import { EMPTY_FILTER, normalizeFilter, normalizePresets, type TaskFilter, type TaskPreset } from '../shared/task-filter'
-import { isCustomTaskId, type TaskUrlRef } from '../shared/task-url'
+import { isCustomTaskId, parseTaskUrl } from '../shared/task-url'
 import * as s from './state'
 import { loadSettings, settingsSaving, settingsState } from './settings'
 import { loadSendState } from './send'
@@ -262,17 +262,10 @@ export function toggleFiltersOpen(which: 'tasks' | 'browse'): void {
 
 // ── Detail, start, update ────────────────────────────────────────────────
 
-/** The task of a link clicked before this panel was open, put on screen for boot to load. */
-export async function takePendingTask(): Promise<void> {
-  // A failure leaves the panel on its last screen; auth.state reports an unreachable worker.
-  const ref = await call('task.takePending').catch(() => null)
-  if (ref) set(s.screen, { name: 'detail', ...ref, backTo: null })
-}
-
-/** A link was clicked while this panel is open. Signed out, the task waits for `afterSignIn`. */
-export async function openLinkedTask(ref: TaskUrlRef): Promise<void> {
-  // This panel shows it now, so a later mount must not.
-  void call('task.takePending').catch(() => null)
+/** A ClickUp link was clicked in Orca. Before sign-in is known, the task waits for `boot` or `afterSignIn`. */
+export async function openLinkedTask(url: string): Promise<void> {
+  const ref = parseTaskUrl(url)
+  if (!ref) return
   const auth = read(s.auth)
   if (auth?.connected && auth.teamId) await openTask(ref.taskId, null, ref.teamId)
   else set(s.screen, { name: 'detail', ...ref, backTo: null })

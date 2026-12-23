@@ -325,8 +325,8 @@ export default defineCheck({
   // A clicked link's task that ClickUp does not show this account.
   linkedTaskNotFound: {
     ...connected,
+    persisted: { plugin: { screen: { name: 'detail', taskId: 'DEV-42', teamId: '9012', backTo: null } } },
     requests: {
-      'task.takePending': { ok: true, value: { taskId: 'DEV-42', teamId: '9012' } },
       'tasks.get': { ok: false, error: { code: 'not_found', message: 'Task not found' } }
     } as never
   },

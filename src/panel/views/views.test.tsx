@@ -639,38 +639,50 @@ describe('task editing (8a)', () => {
     assert.deepEqual([...view.errors], [])
   })
 
-  test('a link clicked before the panel opened: the Custom Task ID resolves and that task shows', async () => {
-    const host = mockHost({
-      requests: requests({ 'task.takePending': ok({ taskId: 'DEV-42', teamId: '9012' }), 'tasks.comments': ok({ comments: [], next: null }) })
-    })
+  const opened = (url: string) => ({ url, workspaceId: null, handlerId: 'task' })
+
+  test('link.opened: a Custom Task ID resolves in its Workspace and that task shows', async () => {
+    const host = mockHost({ requests: requests({ 'tasks.comments': ok({ comments: [], next: null }) }) })
     const view = await mount(panel, { host })
+    await view.emit('link.opened', opened('https://app.clickup.com/t/9012/DEV-42?a=1'))
     assert.ok(view.summary().join('\n').includes(detail.name))
+    assert.equal(callsOf(host, 'tasks.get').length, 2)
     assert.ok(JSON.stringify(callsOf(host, 'tasks.get')[0]).includes('"taskId":"DEV-42","teamId":"9012"'))
     assert.ok(JSON.stringify(callsOf(host, 'tasks.comments')).includes(detail.id))
     assert.ok(!JSON.stringify(callsOf(host, 'tasks.comments')).includes('DEV-42'))
     assert.deepEqual([...view.errors], [])
   })
 
-  test('a link clicked while the panel is open opens there; signed out, it opens after sign-in', async () => {
+  test('link.opened while signed out opens after sign-in', async () => {
     const host = mockHost({ requests: requests({ 'auth.state': ok(disconnected), 'tasks.comments': ok({ comments: [], next: null }) }) })
     const view = await mount(panel, { host })
-    await view.post('task.open', { taskId: detail.id, teamId: null })
+    await view.emit('link.opened', opened('https://app.clickup.com/t/' + detail.id))
     assert.equal(callsOf(host, 'tasks.get').length, 0)
     await view.post('auth.changed', connected as never)
     assert.ok(view.summary().join('\n').includes(detail.name))
-    await view.post('task.open', { taskId: 'other1', teamId: null })
-    assert.ok(JSON.stringify(callsOf(host, 'tasks.get').at(-1)).includes('other1'))
     assert.deepEqual([...view.errors], [])
   })
 
-  test('a linked task that cannot be opened says why and offers ClickUp', async () => {
+  test('link.opened before the panel knows the sign-in opens the task once it does', async () => {
+    let up = false
     const host = mockHost({
       requests: requests({
-        'task.takePending': ok({ taskId: 'DEV-42', teamId: '9012' }),
-        'tasks.get': { ok: false, error: { code: 'not_found', message: 'x' } }
+        'auth.state': () => (up ? ok(connected) : { ok: false, error: { code: 'orca_failed', message: 'restarting' } }),
+        'tasks.comments': ok({ comments: [], next: null })
       })
     })
     const view = await mount(panel, { host })
+    await view.emit('link.opened', opened('https://app.clickup.com/t/' + detail.id))
+    assert.equal(callsOf(host, 'tasks.get').length, 0)
+    up = true
+    await view.press({ text: 'Retry' } as never)
+    assert.ok(view.summary().join('\n').includes(detail.name))
+  })
+
+  test('a linked task that cannot be opened says why and offers ClickUp', async () => {
+    const host = mockHost({ requests: requests({ 'tasks.get': { ok: false, error: { code: 'not_found', message: 'x' } } }) })
+    const view = await mount(panel, { host })
+    await view.emit('link.opened', opened('https://app.clickup.com/t/9012/DEV-42'))
     assert.ok(view.summary().join('\n').includes('no longer exists or you lost access'))
     await view.press({ text: 'Open in ClickUp' } as never)
     assert.deepEqual(host.callsOf('shell.openExternal'), [{ url: 'https://app.clickup.com/t/9012/DEV-42' }])
